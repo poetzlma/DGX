@@ -794,3 +794,16 @@ engine, and `restore-prod-ds4.sh` woke `deepseek-v4-flash-0731` on port 9010 and
 therefore always reported STILL-DOWN, making a failed restore look identical to
 a healthy one.
 
+
+## §46 Eval window: ds4-one-spark EXL3 lane on the qwen3.8 route (2026-08-21)
+
+Opened a park-prod window (`bin/park-prod-ds4.sh`, pointer in
+`etc/eval-window.current`) and put the DeepSeek-v4-Flash-One-DGX-Spark lane
+(SparkInfer/EXL3, docker compose in `~/ds4-one-spark`, port 8888, 384k ctx,
+DSpark on, ~44 tok/s c=1) on the `qwen3.8-27b` route via
+`bin/hold-ds4-one-spark.sh` — the hold-script pattern: llama-swap owns a
+`sleep infinity` and proxies to a docker-managed engine it does not launch or
+kill. Exclusive occupancy; restoring prod requires stopping the container
+FIRST (`cd ~/ds4-one-spark && ./start.sh down`, then
+`bin/restore-prod-ds4.sh`). Benchmarking was left to the operator; this entry
+records the wiring, not a verdict.
