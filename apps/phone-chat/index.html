@@ -1,0 +1,777 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b0f14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<title>DGX Chat</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #131a22;
+    --panel-2: #1a2330;
+    --border: #263243;
+    --text: #e6edf3;
+    --text-dim: #8b98a9;
+    --accent: #4da3ff;
+    --accent-dim: #1c4d7a;
+    --user-bubble: #1e3a5c;
+    --err: #ff6b6b;
+    --warn: #f7c948;
+    --ok: #3fb96a;
+    --radius: 14px;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f4f6f8;
+      --panel: #ffffff;
+      --panel-2: #eef2f6;
+      --border: #d4dce4;
+      --text: #1a2330;
+      --text-dim: #5c6b7c;
+      --accent: #0b6bcb;
+      --accent-dim: #bcd9f5;
+      --user-bubble: #d8e9fb;
+      --err: #c62828;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  header h1 {
+    font-size: 16px;
+    font-weight: 600;
+    flex: 1;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  header h1 small { color: var(--text-dim); font-weight: 400; margin-left: 6px; }
+  .iconbtn {
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    border-radius: 10px;
+    width: 38px;
+    height: 38px;
+    font-size: 18px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .iconbtn:active { background: var(--border); }
+
+  #messages {
+    flex: 1;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: 12px 12px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .msg { max-width: 88%; }
+  .msg.user { align-self: flex-end; }
+  .msg.assistant { align-self: flex-start; width: 100%; max-width: 100%; }
+  .bubble {
+    padding: 10px 14px;
+    border-radius: var(--radius);
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+  .user .bubble { background: var(--user-bubble); border-bottom-right-radius: 4px; white-space: pre-wrap; }
+  .assistant .bubble {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-bottom-left-radius: 4px;
+  }
+  .bubble p { margin: 0 0 0.6em; }
+  .bubble p:last-child { margin-bottom: 0; }
+  .bubble pre {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px;
+    overflow-x: auto;
+    font-size: 13px;
+    margin: 0.5em 0;
+  }
+  .bubble code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+  .bubble :not(pre) > code { background: var(--panel-2); border-radius: 4px; padding: 1px 5px; }
+  .bubble ul, .bubble ol { margin: 0.4em 0 0.6em 1.4em; }
+  .bubble a { color: var(--accent); }
+  .bubble h1, .bubble h2, .bubble h3 { font-size: 1.05em; margin: 0.7em 0 0.3em; }
+
+  details.thinking {
+    margin-bottom: 6px;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+    background: transparent;
+  }
+  details.thinking summary {
+    padding: 6px 12px;
+    font-size: 13px;
+    color: var(--text-dim);
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  details.thinking summary::before { content: "▸"; transition: transform .15s; }
+  details.thinking[open] summary::before { transform: rotate(90deg); }
+  details.thinking .rbody {
+    padding: 0 12px 10px;
+    font-size: 13px;
+    color: var(--text-dim);
+    white-space: pre-wrap;
+    max-height: 40dvh;
+    overflow-y: auto;
+  }
+  .meta { font-size: 11px; color: var(--text-dim); margin-top: 4px; padding: 0 4px; }
+  .notice {
+    align-self: center;
+    max-width: 92%;
+    font-size: 13px;
+    color: var(--warn);
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    white-space: pre-wrap;
+  }
+  .notice.error { color: var(--err); }
+
+  #composer {
+    flex: none;
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 8px 12px calc(env(safe-area-inset-bottom) + 8px);
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  #input {
+    flex: 1;
+    resize: none;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font: inherit;
+    max-height: 32dvh;
+    outline: none;
+  }
+  #input:focus { border-color: var(--accent); }
+  #sendbtn {
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    border: none;
+    background: var(--accent);
+    color: #fff;
+    font-size: 18px;
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  #sendbtn:disabled { opacity: 0.45; }
+  #sendbtn.stop { background: var(--err); }
+
+  .overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,0.55);
+    display: none;
+    z-index: 20;
+  }
+  .overlay.open { display: block; }
+  .sheet {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    max-height: 86dvh;
+    overflow-y: auto;
+    background: var(--panel);
+    border-radius: 18px 18px 0 0;
+    padding: 16px 16px calc(env(safe-area-inset-bottom) + 16px);
+  }
+  .sheet h2 { font-size: 16px; margin-bottom: 12px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 13px; color: var(--text-dim); margin-bottom: 4px; }
+  .field input, .field textarea {
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    border-radius: 10px;
+    padding: 9px 11px;
+    font: inherit;
+    font-size: 15px;
+  }
+  .field .hint { font-size: 12px; color: var(--text-dim); margin-top: 3px; }
+  .btnrow { display: flex; gap: 8px; margin-top: 14px; }
+  .btn {
+    flex: 1;
+    padding: 11px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  .chatitem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 11px 8px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .chatitem .t { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chatitem .d { font-size: 12px; color: var(--text-dim); flex: none; }
+  .chatitem .del { flex: none; color: var(--err); background: none; border: none; font-size: 16px; padding: 4px 8px; cursor: pointer; }
+  .chatitem.active .t { color: var(--accent); font-weight: 600; }
+
+  #busybar {
+    display: none;
+    flex: none;
+    font-size: 12px;
+    color: var(--text-dim);
+    padding: 4px 14px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  #busybar.on { display: block; }
+  .pulse { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; animation: pulse 1.2s infinite; vertical-align: baseline; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.25; } }
+</style>
+</head>
+<body>
+
+<header>
+  <button class="iconbtn" id="chatsbtn" title="Chats" aria-label="Chats">☰</button>
+  <h1 id="title">DGX Chat <small id="modeltag"></small></h1>
+  <button class="iconbtn" id="newbtn" title="New chat" aria-label="New chat">＋</button>
+  <button class="iconbtn" id="settingsbtn" title="Settings" aria-label="Settings">⚙</button>
+</header>
+
+<div id="messages"></div>
+
+<div id="busybar"><span class="pulse"></span><span id="busytext">Waiting for first token — can take minutes on a long, unseen prompt…</span></div>
+
+<div id="composer">
+  <textarea id="input" rows="1" placeholder="Message…" enterkeyhint="send"></textarea>
+  <button id="sendbtn" aria-label="Send">➤</button>
+</div>
+
+<div class="overlay" id="settingsoverlay">
+  <div class="sheet">
+    <h2>Settings</h2>
+    <div class="field">
+      <label for="set-baseurl">Gateway base URL</label>
+      <input id="set-baseurl" placeholder="(same origin — served by serve.py)" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="hint">Leave empty when opened via serve.py (recommended — it proxies to the gateway with no CORS issues). Otherwise e.g. <code>http://192.168.1.12:8079/v1</code>, or your public edge URL.</div>
+    </div>
+    <div class="field">
+      <label for="set-apikey">API key</label>
+      <input id="set-apikey" type="password" placeholder="empty on LAN; Bearer key on the public edge" autocapitalize="off">
+    </div>
+    <div class="field">
+      <label for="set-model">Model id</label>
+      <input id="set-model" autocapitalize="off" autocorrect="off" spellcheck="false">
+      <div class="hint">The gateway serves exactly one route. Every other id in the docs is historical and returns an error.</div>
+    </div>
+    <div class="field">
+      <label for="set-maxtokens">max_tokens</label>
+      <input id="set-maxtokens" type="number" min="2000" step="1000" inputmode="numeric">
+      <div class="hint">Thinking is charged against this budget — below ~2000 you can get an empty reply with finish_reason: length.</div>
+    </div>
+    <div class="field">
+      <label for="set-system">System prompt (optional)</label>
+      <textarea id="set-system" rows="3"></textarea>
+    </div>
+    <div class="btnrow">
+      <button class="btn" id="set-cancel">Cancel</button>
+      <button class="btn primary" id="set-save">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay" id="chatsoverlay">
+  <div class="sheet">
+    <h2>Chats</h2>
+    <div id="chatlist"></div>
+    <div class="btnrow">
+      <button class="btn" id="chats-close">Close</button>
+      <button class="btn primary" id="chats-new">New chat</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ── Contract constants (docs/gateway-setup.md + deployed.yaml `live:`) ──
+   - one route: qwen3.8-27b
+   - thinking arrives in `reasoning_content` (this engine) or `reasoning`
+     (the parked vLLM prod) — read BOTH, it flips at model swaps
+   - exactly ONE in-flight request: a second one aborts the engine for
+     everyone (~2 min recovery). This client hard-serializes sends.
+   - TTFT can be minutes on a long unseen prompt: first-byte watchdog 1200 s
+   - do not send sampling params; the engine ships tuned defaults        */
+const DEFAULTS = {
+  baseUrl: "",              // empty = same origin (serve.py proxies /v1)
+  apiKey: "",
+  model: "qwen3.8-27b",
+  maxTokens: 32768,
+  system: ""
+};
+const FIRST_BYTE_TIMEOUT_MS = 1200 * 1000;
+const LS_SETTINGS = "dgxchat.settings.v1";
+const LS_CHATS = "dgxchat.chats.v1";
+
+/* ── State ── */
+let settings = loadJSON(LS_SETTINGS, { ...DEFAULTS });
+let chats = loadJSON(LS_CHATS, []);
+let currentId = null;
+let busy = false;           // the concurrency=1 guard
+let aborter = null;
+
+function loadJSON(key, fallback) {
+  try { const v = JSON.parse(localStorage.getItem(key)); return v ?? fallback; }
+  catch { return fallback; }
+}
+function persist() {
+  try {
+    localStorage.setItem(LS_SETTINGS, JSON.stringify(settings));
+    localStorage.setItem(LS_CHATS, JSON.stringify(chats));
+  } catch {}
+}
+
+function currentChat() { return chats.find(c => c.id === currentId); }
+function newChat() {
+  const c = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: "New chat", created: Date.now(), messages: [] };
+  chats.unshift(c);
+  currentId = c.id;
+  persist();
+  renderAll();
+}
+
+/* ── Endpoint ── */
+function apiBase() {
+  let b = (settings.baseUrl || "").trim().replace(/\/+$/, "");
+  if (b && !/\/v1$/.test(b)) b += "/v1";
+  return b || "/v1";
+}
+
+/* ── Minimal markdown (escape-first, so model output can't inject HTML) ── */
+function esc(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function renderMarkdown(src) {
+  const codeBlocks = [];
+  let s = src.replace(/```([^\n`]*)\n([\s\S]*?)(?:```|$)/g, (_, lang, body) => {
+    codeBlocks.push(`<pre><code>${esc(body.replace(/\n$/, ""))}</code></pre>`);
+    return `\x00CB${codeBlocks.length - 1}\x00`;
+  });
+  s = esc(s);
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => `<code>${c}</code>`);
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|\W)\*([^*\n]+)\*(?=\W|$)/g, "$1<em>$2</em>");
+  s = s.replace(/\[([^\]\n]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  const lines = s.split("\n");
+  const out = [];
+  let list = null; // 'ul' | 'ol'
+  const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
+  for (const line of lines) {
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    const ul = line.match(/^\s*[-*]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (h) { closeList(); out.push(`<h3>${h[2]}</h3>`); }
+    else if (ul) { if (list !== "ul") { closeList(); out.push("<ul>"); list = "ul"; } out.push(`<li>${ul[1]}</li>`); }
+    else if (ol) { if (list !== "ol") { closeList(); out.push("<ol>"); list = "ol"; } out.push(`<li>${ol[1]}</li>`); }
+    else if (line.trim() === "") { closeList(); out.push(""); }
+    else { closeList(); out.push(line + "<br>"); }
+  }
+  closeList();
+  let html = out.join("\n").replace(/(<br>\n)+(\n|$)/g, "<br>\n").replace(/<br>\n(<(?:pre|ul|ol|h3))/g, "\n$1");
+  html = html.replace(/\x00CB(\d+)\x00/g, (_, i) => codeBlocks[+i]);
+  return html;
+}
+
+/* ── Rendering ── */
+const $messages = document.getElementById("messages");
+const $input = document.getElementById("input");
+const $sendbtn = document.getElementById("sendbtn");
+const $busybar = document.getElementById("busybar");
+const $busytext = document.getElementById("busytext");
+const $modeltag = document.getElementById("modeltag");
+
+function nearBottom() {
+  return $messages.scrollHeight - $messages.scrollTop - $messages.clientHeight < 120;
+}
+function scrollBottom(force) {
+  if (force || nearBottom()) $messages.scrollTop = $messages.scrollHeight;
+}
+
+function msgNode(m) {
+  const div = document.createElement("div");
+  if (m.role === "notice") {
+    div.className = "notice" + (m.error ? " error" : "");
+    div.textContent = m.content;
+    return div;
+  }
+  div.className = "msg " + m.role;
+  if (m.role === "assistant" && m.reasoning) {
+    const det = document.createElement("details");
+    det.className = "thinking";
+    det.innerHTML = `<summary>Thinking</summary><div class="rbody"></div>`;
+    det.querySelector(".rbody").textContent = m.reasoning;
+    div.appendChild(det);
+  }
+  const b = document.createElement("div");
+  b.className = "bubble";
+  if (m.role === "assistant") b.innerHTML = renderMarkdown(m.content || "");
+  else b.textContent = m.content;
+  div.appendChild(b);
+  if (m.meta) {
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = m.meta;
+    div.appendChild(meta);
+  }
+  return div;
+}
+
+function renderAll() {
+  const c = currentChat();
+  $messages.innerHTML = "";
+  if (c) for (const m of c.messages) $messages.appendChild(msgNode(m));
+  $modeltag.textContent = settings.model;
+  document.getElementById("title").firstChild.textContent = (c && c.title !== "New chat" ? c.title + " " : "DGX Chat ");
+  scrollBottom(true);
+}
+
+function addNotice(text, error) {
+  const c = currentChat();
+  c.messages.push({ role: "notice", content: text, error: !!error });
+  $messages.appendChild(msgNode(c.messages[c.messages.length - 1]));
+  persist();
+  scrollBottom(true);
+}
+
+/* ── Send / stream ── */
+async function send() {
+  if (busy) { stopStream(); return; }
+  const text = $input.value.trim();
+  if (!text) return;
+  const chat = currentChat();
+  $input.value = "";
+  $input.style.height = "auto";
+
+  chat.messages.push({ role: "user", content: text });
+  if (chat.title === "New chat") chat.title = text.slice(0, 48);
+  $messages.appendChild(msgNode(chat.messages[chat.messages.length - 1]));
+  scrollBottom(true);
+
+  const asst = { role: "assistant", content: "", reasoning: "" };
+  chat.messages.push(asst);
+  const node = msgNode(asst);
+  $messages.appendChild(node);
+  persist();
+
+  // API payload: history without notices/reasoning; sampling left to the engine
+  const apiMessages = [];
+  if (settings.system.trim()) apiMessages.push({ role: "system", content: settings.system.trim() });
+  for (const m of chat.messages) {
+    if (m.role === "user") apiMessages.push({ role: "user", content: m.content });
+    else if (m.role === "assistant" && m.content) apiMessages.push({ role: "assistant", content: m.content });
+  }
+
+  setBusy(true);
+  aborter = new AbortController();
+  let gotFirstByte = false;
+  const watchdog = setTimeout(() => { if (!gotFirstByte) aborter.abort("first-byte-timeout"); }, FIRST_BYTE_TIMEOUT_MS);
+  const t0 = performance.now();
+  let tFirst = 0, finishReason = null;
+
+  // `content` may carry inline <think>…</think> after a rollback to the ds4
+  // fork (thinking_field_when_live: content) — route it to reasoning too.
+  let thinkState = 0; // 0 = default, 1 = inside <think>
+  let carry = "";
+  const routeContent = (piece) => {
+    carry += piece;
+    for (;;) {
+      if (thinkState === 0) {
+        const i = carry.indexOf("<think>");
+        const partial = tagPartialAtEnd(carry, "<think>");
+        const cut = i >= 0 ? i : carry.length - partial;
+        asst.content += carry.slice(0, cut);
+        if (i >= 0) { carry = carry.slice(i + 7); thinkState = 1; continue; }
+        carry = carry.slice(cut);
+        return;
+      } else {
+        const i = carry.indexOf("</think>");
+        const partial = tagPartialAtEnd(carry, "</think>");
+        const cut = i >= 0 ? i : carry.length - partial;
+        asst.reasoning += carry.slice(0, cut);
+        if (i >= 0) { carry = carry.slice(i + 8); thinkState = 0; continue; }
+        carry = carry.slice(cut);
+        return;
+      }
+    }
+  };
+
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (settings.apiKey.trim()) headers["Authorization"] = "Bearer " + settings.apiKey.trim();
+    const resp = await fetch(apiBase() + "/chat/completions", {
+      method: "POST",
+      headers,
+      signal: aborter.signal,
+      body: JSON.stringify({
+        model: settings.model,
+        messages: apiMessages,
+        max_tokens: settings.maxTokens,
+        stream: true
+      })
+    });
+    gotFirstByte = true;
+    clearTimeout(watchdog);
+
+    if (!resp.ok) {
+      const body = await resp.text().catch(() => "");
+      throw new HttpError(resp.status, body);
+    }
+
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      let changed = false;
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let j;
+        try { j = JSON.parse(payload); } catch { continue; }
+        const ch = j.choices && j.choices[0];
+        if (!ch) continue;
+        const d = ch.delta || {};
+        // the field flips at model swaps — read both (gateway-setup.md)
+        const r = d.reasoning_content ?? d.reasoning;
+        if (r) { asst.reasoning += r; changed = true; }
+        if (d.content) { routeContent(d.content); changed = true; }
+        if (ch.finish_reason) finishReason = ch.finish_reason;
+      }
+      if (changed) {
+        if (!tFirst) { tFirst = performance.now(); $busytext.textContent = "Streaming…"; }
+        updateStreamingNode(node, asst);
+        scrollBottom(false);
+      }
+    }
+    asst.content += carry;
+  } catch (e) {
+    if (aborter.signal.aborted) {
+      const why = aborter.signal.reason === "first-byte-timeout"
+        ? "No response within 1200 s — gave up waiting for the first token."
+        : "Stopped.";
+      addNotice(why, aborter.signal.reason === "first-byte-timeout");
+    } else {
+      addNotice(explainError(e), true);
+    }
+  } finally {
+    clearTimeout(watchdog);
+    setBusy(false);
+    aborter = null;
+  }
+
+  if (finishReason === "length" && !asst.content.trim()) {
+    addNotice("Empty reply with finish_reason: length — thinking consumed the whole max_tokens budget. Raise max_tokens in Settings.", true);
+  }
+  if (asst.content || asst.reasoning) {
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const ttft = tFirst ? ((tFirst - t0) / 1000).toFixed(1) : "–";
+    asst.meta = `ttft ${ttft}s · total ${secs}s` + (finishReason && finishReason !== "stop" ? ` · finish: ${finishReason}` : "");
+  } else {
+    // nothing arrived at all — drop the empty assistant stub
+    const i = chat.messages.indexOf(asst);
+    if (i >= 0) chat.messages.splice(i, 1);
+  }
+  persist();
+  renderAll();
+}
+
+function tagPartialAtEnd(s, tag) {
+  for (let k = Math.min(tag.length - 1, s.length); k > 0; k--)
+    if (s.endsWith(tag.slice(0, k))) return k;
+  return 0;
+}
+
+function updateStreamingNode(node, asst) {
+  if (asst.reasoning && !node.querySelector("details.thinking")) {
+    const det = document.createElement("details");
+    det.className = "thinking";
+    det.open = !asst.content;
+    det.innerHTML = `<summary>Thinking</summary><div class="rbody"></div>`;
+    node.insertBefore(det, node.firstChild);
+  }
+  const det = node.querySelector("details.thinking");
+  if (det) {
+    const rb = det.querySelector(".rbody");
+    rb.textContent = asst.reasoning;
+    if (det.open) rb.scrollTop = rb.scrollHeight;
+    if (asst.content && det.open && !det.dataset.userToggled) det.open = false;
+  }
+  node.querySelector(".bubble").innerHTML = renderMarkdown(asst.content);
+}
+$messages.addEventListener("toggle", (e) => {
+  if (e.target.matches("details.thinking")) e.target.dataset.userToggled = "1";
+}, true);
+
+class HttpError extends Error {
+  constructor(status, body) { super(`HTTP ${status}`); this.status = status; this.body = body; }
+}
+function explainError(e) {
+  if (e instanceof HttpError) {
+    let detail = "";
+    try { detail = JSON.parse(e.body)?.error?.message || e.body; } catch { detail = e.body; }
+    detail = (detail || "").slice(0, 300);
+    if (e.status === 503) return `HTTP 503 — the engine is restarting (someone's second in-flight request aborts it; it self-heals in ~2 min). Wait and retry.\n${detail}`;
+    if (e.status === 400 && /model/i.test(detail)) return `HTTP 400 — unknown model id. The gateway serves exactly one route (see Settings → Model id).\n${detail}`;
+    if (e.status === 401 || e.status === 403) return `HTTP ${e.status} — auth failed. On the LAN via serve.py no key is needed; on the public edge set your Bearer key in Settings.\n${detail}`;
+    return `HTTP ${e.status}\n${detail}`;
+  }
+  if (e instanceof TypeError) {
+    return "Network error — can't reach the gateway. If you opened this page directly (not via serve.py), the browser may be blocking the request (CORS / mixed content). Serving it with serve.py on the DGX avoids both.";
+  }
+  return String(e && e.message || e);
+}
+
+function stopStream() { if (aborter) aborter.abort("user-stop"); }
+
+function setBusy(v) {
+  busy = v;
+  $sendbtn.classList.toggle("stop", v);
+  $sendbtn.textContent = v ? "■" : "➤";
+  $busybar.classList.toggle("on", v);
+  $busytext.textContent = "Waiting for first token — can take minutes on a long, unseen prompt…";
+}
+
+/* ── UI wiring ── */
+$sendbtn.addEventListener("click", send);
+$input.addEventListener("input", () => {
+  $input.style.height = "auto";
+  $input.style.height = Math.min($input.scrollHeight, innerHeight * 0.32) + "px";
+});
+$input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !("ontouchstart" in window)) { e.preventDefault(); send(); }
+});
+
+/* settings sheet */
+const $so = document.getElementById("settingsoverlay");
+document.getElementById("settingsbtn").addEventListener("click", () => {
+  document.getElementById("set-baseurl").value = settings.baseUrl;
+  document.getElementById("set-apikey").value = settings.apiKey;
+  document.getElementById("set-model").value = settings.model;
+  document.getElementById("set-maxtokens").value = settings.maxTokens;
+  document.getElementById("set-system").value = settings.system;
+  $so.classList.add("open");
+});
+document.getElementById("set-cancel").addEventListener("click", () => $so.classList.remove("open"));
+document.getElementById("set-save").addEventListener("click", () => {
+  settings.baseUrl = document.getElementById("set-baseurl").value.trim();
+  settings.apiKey = document.getElementById("set-apikey").value.trim();
+  settings.model = document.getElementById("set-model").value.trim() || DEFAULTS.model;
+  settings.maxTokens = Math.max(256, parseInt(document.getElementById("set-maxtokens").value, 10) || DEFAULTS.maxTokens);
+  settings.system = document.getElementById("set-system").value;
+  persist();
+  $so.classList.remove("open");
+  renderAll();
+  if (settings.maxTokens < 2000) addNotice("max_tokens is below 2000 — thinking alone can consume the whole budget and return empty replies.", false);
+});
+
+/* chats sheet */
+const $co = document.getElementById("chatsoverlay");
+function renderChatList() {
+  const list = document.getElementById("chatlist");
+  list.innerHTML = "";
+  for (const c of chats) {
+    const row = document.createElement("div");
+    row.className = "chatitem" + (c.id === currentId ? " active" : "");
+    const t = document.createElement("span"); t.className = "t"; t.textContent = c.title;
+    const d = document.createElement("span"); d.className = "d"; d.textContent = new Date(c.created).toLocaleDateString();
+    const del = document.createElement("button"); del.className = "del"; del.textContent = "✕"; del.setAttribute("aria-label", "Delete chat");
+    del.addEventListener("click", (e) => {
+      e.stopPropagation();
+      chats = chats.filter(x => x.id !== c.id);
+      if (currentId === c.id) currentId = chats[0]?.id ?? null;
+      if (!currentId) newChat(); else { persist(); renderAll(); }
+      renderChatList();
+    });
+    row.addEventListener("click", () => { currentId = c.id; persist(); renderAll(); $co.classList.remove("open"); });
+    row.append(t, d, del);
+    list.appendChild(row);
+  }
+}
+document.getElementById("chatsbtn").addEventListener("click", () => { renderChatList(); $co.classList.add("open"); });
+document.getElementById("chats-close").addEventListener("click", () => $co.classList.remove("open"));
+document.getElementById("chats-new").addEventListener("click", () => { newChat(); $co.classList.remove("open"); });
+document.getElementById("newbtn").addEventListener("click", () => {
+  const c = currentChat();
+  if (c && c.messages.length === 0) return; // already fresh
+  newChat();
+});
+for (const ov of [$so, $co]) ov.addEventListener("click", (e) => { if (e.target === ov) ov.classList.remove("open"); });
+
+/* block accidental page-leave mid-stream (a dropped request still counts
+   as the one in-flight slot until the engine notices) */
+addEventListener("beforeunload", (e) => { if (busy) e.preventDefault(); });
+
+/* service worker: only registers on secure contexts (https / localhost);
+   over plain LAN http the browser skips it and the app still works */
+if ("serviceWorker" in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+}
+
+/* boot */
+if (chats.length === 0) newChat();
+else { currentId = chats[0].id; renderAll(); }
+</script>
+</body>
+</html>
