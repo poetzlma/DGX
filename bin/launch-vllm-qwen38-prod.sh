@@ -13,8 +13,12 @@
 #            precursor — box hard-hung 2026-08-15 from this state). 0.70 = 0 hits
 #            and matches the Qwen3.6 concurrency work. KV pool at 0.70 is still
 #            841,870 tok = 3.21x full-256k requests.
-# MTP n=3  : +25-50% decode vs n=1 (83-90% draft acceptance measured). No
-#            DFlash/Eagle drafter exists for 3.8; the native head is the play.
+# MTP n=3  : +25-50% decode vs n=1 (83-90% draft acceptance measured).
+#            "No DFlash/Eagle drafter exists for 3.8" was true when written and
+#            is now FALSE: z-lab shipped one on 2026-08-19 and it measured +64%
+#            (c=1 code) over this MTP config in a same-image A/B -- see
+#            decisions §45. This file stays the MTP rollback target on purpose;
+#            the DFlash2 lane is bin/launch-vllm-qwen38-dflash2-live.sh.
 # Marlin   : default backend. Do NOT set VLLM_NVFP4_GEMM_BACKEND. sm_121 has no
 #            usable native-FP4 path in vLLM today; Marlin dequant->BF16 is the
 #            community-converged fastest, and output is verified clean (the

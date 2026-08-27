@@ -67,7 +67,11 @@ print("[park] preload cleared" if s2 != s else "[park] preload already empty")
 EOF
 
 log "removing keepalive + watchdog cron"
-crontab -l 2>/dev/null | grep -v 'ds4-keepalive\|ds4-degraded-watchdog' | crontab - || true
+# 2026-08-19: added qwen38-keepalive. The live crontab has ONLY that entry
+# since the qwen3.8 cutover, so the old two-name filter stripped nothing and
+# the keepalive would resurrect prod mid-eval next to the eval engine --
+# exactly the two-engine host OOM this script exists to prevent.
+crontab -l 2>/dev/null | grep -v 'ds4-keepalive\|ds4-degraded-watchdog\|qwen38-keepalive' | crontab - || true
 
 log "stopping the resident engine (native ds4 process AND/OR vLLM container)"
 for p in $(ps -eo pid,cmd | awk '/[d]s4-server --cuda/ {print $1}'); do kill "$p" 2>/dev/null || true; done

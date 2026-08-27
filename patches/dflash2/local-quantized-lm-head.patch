@@ -1,0 +1,28 @@
+--- qwen3_dflash2.py.orig	2026-08-19 15:59:16.041920681 +0200
++++ patched/vllm/model_executor/models/qwen3_dflash2.py	2026-08-19 15:59:27.028549776 +0200
+@@ -317,9 +317,23 @@
+     def compute_candidates(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor]:
+-        if not isinstance(self.lm_head.quant_method, UnquantizedEmbeddingMethod):
++        # LOCAL DELTA (not upstream). The DFlash2 drafter ships NO lm_head of its
++        # own, so dflash/utils.load_dflash_model binds the TARGET's head here. Our
++        # NVFP4 target quantises lm_head to FP8 (config_groups.group_0 matches
++        # `re:.*lm_head`), so the upstream isinstance() guard hard-fails at startup.
++        #
++        # The guard is over-strict rather than protective: the very next line calls
++        # `quant_method.apply(lm_head, hidden, bias)`, which is byte-for-byte the
++        # call the target's own LogitsProcessor._apply_head makes on every decode
++        # step (logits_processor.py:106). An FP8 head is therefore already proven on
++        # this exact path -- the drafter asks the same question of the same weights.
++        # Verification still runs against the unmodified target, so a quantised
++        # candidate score can shift ACCEPTANCE, never correctness. Upstream
++        # corroboration: PR #52816 review 2026-08-19 reports this same guard
++        # rejecting an INC target whose head was not even quantised.
++        if not hasattr(self.lm_head.quant_method, "apply"):
+             raise ValueError(
+-                "DFlash2 requires an unquantized target LM head for candidate TopK."
++                "DFlash2 needs an LM head whose quant_method exposes apply()."
+             )
+ 
+         selector = self.model.candidate_selector

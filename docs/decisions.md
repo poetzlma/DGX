@@ -691,3 +691,106 @@ pinned to rests on a claim that is not holding.** Still open. Worth deriving
 properly: what distinguishes the eval-launcher warmups (2-8 events) from the prod
 warmups (43-108) when both run UTIL 0.70 on the same image and weights? The
 launchers differ only in port, container name, and served-model-name.
+
+## §45 DFlash2 is LIVE-STAGED on the qwen3.8 lane: +64% c=1 / +54% c=4 on code, unmerged PR (2026-08-19)
+
+z-lab shipped a DFlash2 drafter for exactly our prod target
+(`z-lab/Qwen3.8-27B-DFlash2`), which retires the prod launcher's standing note
+that "no DFlash/Eagle drafter exists for 3.8". Measured here, adopted as a
+STAGED live lane -- not prod-blessed.
+
+### The A/B, and why it is trustworthy this time
+
+Same image, same flags, `SEQS=4` both arms, identical smoke warm-up before
+either bench, `bin/bench-fresh-gen.py` code prompt, 3 runs median, 150 s idle,
+unique prefix per run. §44's retraction (a "+16%" that was engine warmup) is the
+reason both arms were warmed identically and neither number is cross-image.
+
+| code prompt | MTP n=3 | DFlash2 n=7 | delta |
+|---|---:|---:|---:|
+| c=1 thinking | 21.58 | **36.71** | +70.1 % |
+| c=1 non-thinking | 26.62 | **43.80** | +64.5 % |
+| c=4 aggregate | 92.31 | **141.69** | +53.5 % |
+| c=4 per-request | 25.22 | **38.02** | +50.8 % |
+| accepted / draft | 1.89 | **3.87** | acceptance length 2.89 -> 4.87 |
+
+**The MTP arm reproduced §44's prod figures to the decimal** (21.58 thinking;
+26.62 vs 26.69 non-thinking). That is the control that makes the delta real, and
+it incidentally proves `SEQS` 8 -> 4 costs nothing at these shapes. Both arms:
+smoke 14/14, 0 hard failures. 0 preemptions at c=4.
+
+For scale: DSpark k=4, which §44 rejected as "not enough to cut over", was
++7.5 %. This is a different order of magnitude, and it is the first change to
+this lane that beats the run-to-run spread by a wide margin.
+
+Per-position acceptance decayed 908 / 787 / 689 / 600 / 515 / 430 / 383 -- position
+6 still lands 42 % of position 0, so depth 7 is earning its keep and the §44
+"shallow wins" result does NOT carry over. That result was about a SEQUENTIAL
+drafter where each extra token costs a forward pass; DFlash2 drafts the whole
+block in one pass, so depth is nearly free. Sweeping N down would be the wrong
+instinct here.
+
+### The engine: a patched image, not a rebuild
+
+PR #52816 is OPEN and touches ONLY .py files, so `vllm-qwen38:dflash2-pr52816`
+is our pinned prod digest with the PR's Python applied on top -- no aarch64
+source rebuild, and prod's build stays byte-identical apart from the delta.
+Rebuild with `patches/dflash2/build.sh`. Three stacked deltas:
+
+1. **PR #52816 @ 19c93519**, applied as a DIFF against the image's own files
+   rather than copying PR-head files wholesale -- the PR head carried 2 days of
+   unrelated upstream drift, ~64 lines of it in `vllm/config/vllm.py`.
+2. **benchislett 31840cf3**, probabilistic-drafting safety. WITHOUT IT THE PR
+   EMITS `!!!!!!` / NaN GARBAGE (reported upstream the same day).
+3. **Our local delta** (`patches/dflash2/local-quantized-lm-head.patch`). The
+   drafter ships NO `lm_head` and NO `embed_tokens`, so `load_dflash_model`
+   binds the TARGET's head into it -- and our NVFP4 target quantises `lm_head`
+   to FP8, which upstream's `compute_candidates` guard rejects outright. The
+   guard is over-strict, not protective: two lines below it, it calls
+   `quant_method.apply(lm_head, hidden, bias)`, byte-for-byte the call the
+   target's own `LogitsProcessor._apply_head` makes on every decode step. An
+   FP8 head is already proven on that exact path. Verification still runs
+   against the unmodified target, so a quantised candidate score can shift
+   ACCEPTANCE, never correctness. Upstream corroboration: the same guard was
+   reported rejecting an INC target whose head was not even quantised.
+
+### Costs and what is still unproven
+
+- **Long context is UNMEASURED.** Every number is a 400-token generation at
+  short context; our traffic is ~100k:4k. §40 is the precedent that matters:
+  ds4's DSpark won +9.9 % short and LOST 8.4 % long, and long decided it. This
+  is the gap that stands between staged and prod.
+- **Sampling-path correctness is an open upstream question.** Greedy is lossless
+  by construction. The reviewer's doubt is about the probabilistic selector plus
+  rejection sampling, and our `generation_config` defaults to temp 1.0 / top_p
+  0.95 -- our traffic is on that path. smoke 14/14 excludes gross corruption only.
+- **Vision drafts text-only** ("does not support external multimodal
+  embeddings", logged at load) on the stack's only vision lane. Same cost §44
+  cited against DSpark, but vision is live now.
+- **KV pool -332k tokens** (1,522,859 -> 1,190,463 at util 0.70) for the
+  drafter's 3.58 GiB. Still 4.54x full-256k requests.
+- **`SEQS=4` is a hard ceiling while the drafter is on** -- DFlash n=15 + seqs=8
+  deadlocked laguna twice with the token counter frozen behind a 200 /health.
+  Costs nothing measured (c=4 DFlash2 aggregate 141.69 already beats
+  prod-at-seqs-8's 93.67), but seqs=8 + DFlash2 is untested and there is still
+  no stall watchdog on `generation_tokens_total`.
+
+### Operational state
+
+`config/llama-swap.yaml` points `qwen3.8-27b` at
+`bin/launch-vllm-qwen38-dflash2-live.sh` (port 9030, served-model-name
+unchanged, so all seven gateway routes and `qwen38-keepalive.sh` work
+untouched). **`bin/launch-vllm-qwen38-prod.sh` is functionally UNMODIFIED** (one
+comment-only correction: its "no DFlash/Eagle drafter exists for 3.8" note is
+now false):
+rollback is one line in the yaml back to it, live via `-watch-config`, ~10 min
+bounce. Drafter weights are a LOCAL DIRECTORY, so no upstream re-push can
+silently change this lane (the 2026-07-28 laguna lesson).
+
+Two stale scripts were fixed in passing, both silent-failure bugs from the
+qwen3.8 cutover: `park-prod-ds4.sh` stripped only `ds4-keepalive` from cron and
+so would have let `qwen38-keepalive.sh` resurrect prod mid-eval next to the eval
+engine, and `restore-prod-ds4.sh` woke `deepseek-v4-flash-0731` on port 9010 and
+therefore always reported STILL-DOWN, making a failed restore look identical to
+a healthy one.
+

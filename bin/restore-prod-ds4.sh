@@ -24,7 +24,7 @@ BAK_CRON=$(awk -F= '/^cron=/{print $2}' "$PTR")
 log "restoring from window opened $(awk -F= '/^parked_at=/{print $2}' "$PTR")"
 
 log "stopping any eval engines"
-docker rm -f vllm-qwen38-27b 2>/dev/null || true
+docker rm -f vllm-qwen38-27b vllm-qwen38-dspark vllm-qwen38-dflash2 2>/dev/null || true
 pkill -f 'llama-server .*--port 909' 2>/dev/null || true
 pkill -f 'ds4-server .*--port 909'   2>/dev/null || true
 sleep 3
@@ -44,17 +44,22 @@ else
 fi
 
 log "waking the prod lane (cold start on this model is ~10 min)"
+# 2026-08-19: was hardcoded to ds4 (model deepseek-v4-flash-0731, port 9010).
+# Since the qwen3.8 cutover that woke nothing and always reported STILL-DOWN,
+# so a genuinely failed restore looked identical to a healthy one.
+PROD_MODEL="${PROD_MODEL:-qwen3.8-27b}"
+PROD_PORT="${PROD_PORT:-9030}"
 curl -sf -m 1800 http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"deepseek-v4-flash-0731","messages":[{"role":"user","content":"ping"}],"max_tokens":1}' \
+  -d "{\"model\":\"$PROD_MODEL\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":1}" \
   >/dev/null 2>&1
-health=$(curl -sf -m 5 http://127.0.0.1:9010/v1/models >/dev/null 2>&1 && echo OK || echo STILL-DOWN)
+health=$(curl -sf -m 5 "http://127.0.0.1:$PROD_PORT/v1/models" >/dev/null 2>&1 && echo OK || echo STILL-DOWN)
 log "health: $health"
 free -g | head -2
 if [ "$health" = "OK" ]; then
   mv "$PTR" "$PTR.closed.$(date +%Y%m%d-%H%M%S)"
   log "RESTORED. Window closed."
 else
-  echo "ds4 did NOT come back. Check: journalctl -u llama-swap; tail logs/ds4-keepalive.log" >&2
+  echo "prod did NOT come back. Check: journalctl -u llama-swap; tail logs/qwen38-keepalive.log" >&2
   exit 1
 fi

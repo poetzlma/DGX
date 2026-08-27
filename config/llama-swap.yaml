@@ -9,7 +9,10 @@ healthCheckTimeout: 1800
 logLevel: info
 models:
   qwen3.8-27b:
-    cmd: /home/max/llm-stack/bin/launch-vllm-qwen38-prod.sh
+    # STAGED 2026-08-19: DFlash2 drafter lane (+64% c=1 code, decisions §45).
+    # Same port/served-model-name as prod; rollback = point cmd back at
+    # bin/launch-vllm-qwen38-prod.sh (MTP n=3).
+    cmd: /home/max/llm-stack/bin/launch-vllm-qwen38-dflash2-live.sh
     proxy: http://127.0.0.1:9030
     checkEndpoint: /v1/models
     ttl: 0
