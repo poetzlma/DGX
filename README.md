@@ -13,7 +13,7 @@ flowchart LR
     C[clients] --> L["LiteLLM<br/>(edge · auth · alias map)"]
     L --> P["log-proxy :8079<br/>(per-request logs)"]
     P --> S["llama-swap :8080<br/>(route + hot-swap)"]
-    S --> R["resident engine (route qwen3.8-27b)<br/>TRIAL: Flash-Next · llama.cpp :8000 (§47)<br/>parked prod: vLLM :9030"]
+    S --> R["resident engine<br/>route qwen3.8-27b<br/>(current holder: see banner / deployed.yaml)"]
     S -. cold load, one at a time .-> D["dormant engine :90xx<br/>~11 eval/rollback models"]
     W[("codeserver<br/>weight archive · 409 GB")] -. "rsync on demand,<br/>evict after use" .-> D
 ```
