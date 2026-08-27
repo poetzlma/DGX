@@ -8,18 +8,26 @@
 #   `not_serving:` history — dormant, dark, and retired lanes. NOTHING in that
 #                block answers a request today. Do not configure a client from it.
 #
-# Last verified against the running stack: 2026-08-17
+# Last verified against the running stack: 2026-08-27
 #   curl -s http://127.0.0.1:8080/running   # -> qwen3.8-27b, state ready
-# If this file disagrees with that command, the command wins and this file is a
-# bug. Fix it in the same session.
+#   curl -s http://127.0.0.1:8000/props     # -> n_ctx 262144, slots 1, vision false
+# If this file disagrees with those commands, the commands win and this file is
+# a bug. Fix it in the same session.
 
 # ═══════════════════════════════════════════════════════════════════════════
 # LIVE — the entire client contract
 # ═══════════════════════════════════════════════════════════════════════════
+# ⚠ TRIAL WINDOW since 2026-08-27 (decisions §47): the route id is unchanged,
+# but it is currently served by Qwen3.8-Flash-Next (180B MoE, llama.cpp
+# qwen4exp container :8000), NOT the vLLM qwen3.8-27b resident described in
+# git history. Concurrency, vision, and the thinking field ALL changed —
+# re-read the block below even if you configured a client last week.
 live:
   model_id: qwen3.8-27b            # put THIS id in new client configs
-  since: 2026-08-16                # cutover; docs/decisions.md §42 + addendum
-  status: resident (always loaded, sole engine on the box)
+  since: 2026-08-27                # trial window; docs/decisions.md §47.
+                                   # (route id itself dates from the 08-16
+                                   # cutover, §42; vLLM prod is parked.)
+  status: trial (docker-managed engine on the route; sole engine on the box)
 
   # ── The four numbers a coding harness must configure ──────────────────
   context_window: 262144           # prompt + output. Verified served @259,778
@@ -28,39 +36,40 @@ live:
                                    # prompt+output <= context_window. Do not set
                                    # below ~2000: thinking is charged against
                                    # this budget and can consume it entirely.
-  request_timeout_s: 1200          # cold TTFT is 178 s @141k, ~390 s @260k.
-                                   # Do not lower below 900.
-  max_concurrent_requests: 8       # raised 4 -> 8 on 2026-08-17 after measuring
-                                   # (§44 addendum). Aggregate still climbing at
-                                   # c=8: 26.7 (c1) -> 93.7 (c4) -> 167.3 (c8)
-                                   # tok/s on code, i.e. 6.3x, for a 17% cost in
-                                   # per-request rate (26.7 -> 22.1). Request 9
-                                   # queues, it does not error.
-                                   # CAVEAT: measured at short/moderate context.
-                                   # The KV pool holds 5.83 requests at the FULL
-                                   # 262144, so 8 simultaneous very long prompts
-                                   # will preempt. At ~100k it holds ~15.
+  request_timeout_s: 1200          # engine reload after an abort is ~2 min;
+                                   # deep-prefill TTFT on this engine is
+                                   # UNMEASURED. Do not lower below 900.
+  max_concurrent_requests: 1       # ⚠ HARD LIMIT on the trial engine
+                                   # (--parallel 1, total_slots=1). A SECOND
+                                   # in-flight request ABORTS the engine
+                                   # (GGML_ASSERT); --restart on-failure brings
+                                   # it back in ~2 min, during which everything
+                                   # 503s. Set client concurrency to 1. The
+                                   # c=8 figures in git history belong to the
+                                   # PARKED vLLM prod, not this engine.
 
   # ── Capabilities ──────────────────────────────────────────────────────
-  vision: true                     # image:4, video:1 per prompt. Enabled
-                                   # 2026-08-16 — first vision lane since 08-01.
-                                   # No thinking-spiral on images (unlike 3.6).
-  tools: true                      # OpenAI tool-calling, qwen3_coder parser
-  streaming: true                  # recommended; reasoning streams incrementally
+  vision: false                    # ⚠ regression vs the vLLM prod: /props
+                                   # modalities = all false. No image route on
+                                   # the stack during the trial window.
+  tools: unverified                # llama.cpp server; not exercised in the
+                                   # trial's c=1 sanity check. Test before
+                                   # relying on tool calls.
+  streaming: true                  # recommended
   thinking: true                   # reasoning model, always on
 
   # ── API-shape gotcha: read this before writing a client ───────────────
-  thinking_field: reasoning        # <-- NOT `reasoning_content`. The qwen3
-                                   # reasoning parser emits `reasoning`. The
-                                   # previous resident (ds4) used
-                                   # `reasoning_content`. A client reading only
+  thinking_field: reasoning_content # <-- flipped AGAIN at the 08-27 trial:
+                                   # this llama.cpp engine splits thinking into
+                                   # `reasoning_content`; the parked vLLM prod
+                                   # used `reasoning`. A client reading only
                                    # one field silently shows empty responses.
                                    # READ BOTH. (feedback_reasoning_field_name)
 
-  sampling_defaults:               # the model's own generation_config.json.
-    temperature: 1.0               # Do NOT override with hosted-API generics —
-    top_p: 0.95                    # `--generation-config vllm` silently
-    top_k: 20                      # replaced these and was removed as a bug.
+  sampling_defaults:               # verified live via /props 2026-08-27 —
+    temperature: 1.0               # same numbers as the vLLM prod. Do NOT
+    top_p: 0.95                    # override with hosted-API generics.
+    top_k: 20
 
   # ── Aliases: NONE. Retired 2026-08-17. ────────────────────────────────
   # `qwen3.8-27b` is the only route the gateway serves and the only model any
@@ -74,17 +83,23 @@ live:
 
   # ── Serving detail (operators; clients can ignore) ────────────────────
   engine:
-    weights: unsloth/Qwen3.8-27B-NVFP4 (22.4 GB compressed-tensors mixed quant)
-    runtime: vLLM, pinned image vllm-qwen38:prod-20260816 (sha256:677afd5b…)
-    launcher: bin/launch-vllm-qwen38-prod.sh   # every flag justified in header
-    port_internal: 9030
-    config: max-model-len=262144 max-num-seqs=8 gpu-mem-util=0.70
-            max-num-batched-tokens=16384 kv=fp8 mamba-cache=fp32
-            speculative=mtp:n3 tool-call-parser=qwen3_coder
-            reasoning-parser=qwen3 limit-mm-per-prompt=image:4,video:1
-    measured_decode_tok_s: {2k: 26.8, 60k: 22.7, 141k: 22.9}   # post fp8-KV
-    measured_cold_ttft_s: {141k: 178}
-    rollback: bin/rollback-to-ds4.sh   # stops qwen FIRST — order is load-bearing
+    weights: unsloth/Qwen3.8-Flash-Next-GGUF UD-Q4_K_XL (~104 GiB, 4 shards,
+             ~180B = 125B MoE 6B-active + 51B n-gram PLE + 4B MTP; PLE
+             CPU-pinned + mmap'd from NVMe)
+    runtime: llama.cpp qwen4exp fork (PR #27742), container
+             ghcr.io/styles01/qwen38-flash-next:q4, docker-managed
+             (--restart on-failure:5) — llama-swap only proxies to it
+    launcher: bin/trial-qwen38-flash-next.sh   # (re)create the container
+              # bin/hold-qwen38-flash-next-trial.sh — the llama-swap cmd
+    port_internal: 8000
+    config: ctx=262144 parallel=1 kv=f16(required) no-MTP(unsupported on GGUF)
+    measured_decode_tok_s: {2k: 21.3}   # @700-tok coding gen; depth unmeasured
+    rollback:  # THREE layers now — order and prerequisites matter:
+      - bin/restore-flash-after-trial.sh    # -> ds4-one-spark EXL3 lane :8888
+      - bin/restore-prod-ds4.sh             # -> vLLM qwen3.8 prod (parked
+                                            #    08-21; stop trial FIRST)
+      - bin/rollback-to-ds4.sh              # ⚠ DEAD until re-download — the
+                                            #   ds4 GGUFs were deleted 08-27
 
 gateway:
   url: http://192.168.1.12:8079/v1
@@ -143,9 +158,30 @@ litellm_settings:
 
 not_serving:
 
-  # ── DORMANT: on disk, revivable, is the production rollback ───────────
+  # ── PARKED: the vLLM prod this route served until the 08-27 trial ─────
+  - name: qwen3.8-27b (vLLM prod config)
+    status: parked 2026-08-21 (eval window, §46) — weights + pinned image on
+            disk, restore is a script, not a download
+    was: coding default 2026-08-16 → 2026-08-21 (decisions §42, §44)
+    method: unsloth/Qwen3.8-27B-NVFP4 on pinned vLLM vllm-qwen38:prod-20260816,
+            MTP n=3, ctx 262144, max-num-seqs 8, kv fp8, vision on, port 9030
+    revive: bin/restore-prod-ds4.sh   # stop the trial container FIRST
+    note: the DFlash2-staged variant (§45, +64% c=1) is
+          bin/launch-vllm-qwen38-dflash2-live.sh on the same image.
+
+  # ── STOPPED: the ds4-one-spark EXL3 lane the trial displaced ──────────
+  - name: ds4-one-spark (EXL3)
+    status: container stopped 2026-08-27 by the trial (exclusive occupancy)
+    was: on the qwen3.8-27b route 2026-08-21 → 2026-08-27 (§46)
+    method: SparkInfer/EXL3, docker compose in ~/ds4-one-spark, port 8888,
+            384k ctx, DSpark on, ~44 tok/s c=1; weights local (116G)
+    revive: bin/restore-flash-after-trial.sh   # kills the trial container
+
+  # ── DORMANT: was the production rollback — now needs a re-download ────
   - name: deepseek-v4-flash-0731
-    status: dormant — PRODUCTION ROLLBACK TARGET
+    status: dormant — was the rollback target; GGUF weights DELETED 2026-08-27
+            (disk cleanup, §47). bin/rollback-to-ds4.sh is DEAD until the
+            weights are re-downloaded (dl-* scripts in bin/).
     was: coding default 2026-08-01 → 2026-08-16
     method: DeepSeek-V4-Flash-0731 (304B MoE, 13B active, MLA) IQ2_XXS imatrix
             GGUF on the Entrpi/ds4 fork v0.5.6.2 — native binary, not docker
@@ -155,7 +191,8 @@ not_serving:
     concurrency_when_live: 1           # serialized prefills; c=4 agg = 0.92x of c=1
     thinking_field_when_live: content   # inline on the Entrpi fork
     decode_when_live: 18.0 tok/s @34.6k; cold TTFT ~370 s @100k
-    revive: bin/rollback-to-ds4.sh   # stops qwen FIRST; weights + disk-KV intact
+    revive: bin/rollback-to-ds4.sh   # stops qwen FIRST — but weights DELETED
+                                     # 2026-08-27; re-download before running
     note: currently cmd-blocked in llama-swap (bin/eval-window-blocked.sh) so a
           stray request fails loudly instead of spawning a second ~113 GB engine.
 

@@ -6,7 +6,7 @@ nothing about the serving infrastructure behind it, deliberately. If you are
 operating the stack rather than calling it, see
 [operations.md](operations.md) instead.
 
-*Current as of 2026-08-17. The served model changes every few weeks; the
+*Current as of 2026-08-27. The served model changes every few weeks; the
 machine-readable version of this page is [`deployed.yaml`](../deployed.yaml)
 (`live:` block), and it is the tiebreaker if the two ever disagree.*
 
@@ -29,10 +29,13 @@ legacy aliases (`deepseek-v4-flash-0731`, `deepseek-v4-flash-ds4`,
 `qwen3.8-27b` alone. If your client still sends one of those names, change the
 model id; there is no alias to fall back on.
 
-**What you're talking to:** Qwen3.8-27B (dense, NVFP4), a reasoning model with a
-**262 144-token** context window. It accepts **images** (up to 4 per prompt) and
-does tool calling. Served since 2026-08-16; it replaced DeepSeek V4-Flash, and
-every setting below changed at that cutover.
+**What you're talking to:** since **2026-08-27**, Qwen3.8-**Flash-Next** (180B
+MoE, 6B active), a reasoning model with a **262 144-token** context window,
+served under the same `qwen3.8-27b` model id. Three things changed from what
+this route served last week — all three below, set them before anything else:
+**send one request at a time**, **no images**, and thinking now arrives in
+**`reasoning_content`**. Tool calling is currently **unverified** on this
+engine — test it before building on it.
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -56,9 +59,9 @@ configuration errors. Set these explicitly.
 |---|---|---|
 | **Context window** | `262144` | A client that declares less silently wastes most of the window; one that declares more builds prompts the model will refuse, with no warning at config time. |
 | **Request timeout** | **≥ 1200 s** | Time-to-first-token is tens of seconds on a large prompt and ~3 minutes on a long, previously-unseen one. A 60–120 s timeout aborts *after* the expensive work is done, and the retry repeats it. |
-| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This model puts thinking in **`reasoning`**. The previous one used `reasoning_content`, and it can change again at the next model swap. A client reading only one field silently shows empty responses. |
+| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This model puts thinking in **`reasoning_content`**. The previous one used `reasoning`, and it flips at model swaps — this is the second flip this month. A client reading only one field silently shows empty responses. |
 | **`max_tokens`** | ≥ 2000 for real work | Thinking is charged against the same budget. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length`. |
-| **Concurrent requests** | **up to 8** | 8 are accepted and parallelism genuinely pays: aggregate goes 26.7 → 93.7 → 167.3 tok/s at c=1/4/8, so 6.3× more work for 17 % slower individual responses. Request 9 queues rather than failing. The exception is very long prompts — the cache holds ~5.8 requests at the full 262 k, so eight simultaneous near-max prompts will thrash. Fan out freely at ordinary sizes; stay near 4 if every request is enormous. |
+| **Concurrent requests** | **exactly 1** | **A second in-flight request crashes the engine.** It auto-recovers in ~2 minutes, during which every request fails — including the one that was mid-generation. This is not a queue-and-wait limit; disable parallelism in your client (agents and IDE harnesses often default to fan-out). The c=8 guidance you may have seen applied to the previous engine. |
 
 Leave sampling alone unless you have a reason: the model ships its own
 recommended defaults (`temperature 1.0`, `top_p 0.95`, `top_k 20`) and the
@@ -74,8 +77,10 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 | What you see | What it is | What to do |
 |---|---|---|
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
+| Everything fails for ~2 minutes, then recovers on its own | Your client sent two requests at once and crashed the engine (see the concurrency setting above) | Set client concurrency to 1; retry after the recovery window |
+| A request that was streaming fine dies mid-response | Same cause — *another* request (yours or a teammate's) arrived while yours was running | Same fix; coordinate if multiple clients share the gateway |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
-| Throughput stops improving as you add parallelism | Expected — the box is bandwidth-bound, flat past ~2 in flight | Reduce in-flight requests to 1–2 |
+| Requests with images fail or images are ignored | The current engine has **no vision** | No image route exists during the trial window; ask the operator if you need one |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
 | `404` or an error naming an unknown model | That model id isn't served | Use `qwen3.8-27b` |
 | An error on a model id you found in the docs | Every other id in the repo is **historical** — `qwen3.8-27b` is the only one served | Use `qwen3.8-27b` |
