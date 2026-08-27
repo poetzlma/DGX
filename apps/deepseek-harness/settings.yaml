@@ -1,0 +1,48 @@
+# DeepSeek Harness (dsh) user settings — seeded into $DSH_HOME/settings.yaml
+# by run.sh. Registers the DGX gateway as a custom provider route.
+#
+# Every value below is derived from deployed.yaml `live:` / docs/gateway-setup.md
+# (verified 2026-08-27, §47 trial window). If the resident changes, re-check
+# contextWindow / maxTokens / the concurrency notes in README.md.
+#
+# The dsh Web UI (Settings -> Models) writes this same file; run.sh seeds it
+# only when missing and never overwrites your edits.
+
+llm-pi-ai:
+  providers:
+    dgx:
+      displayName: DGX Gateway
+      # LAN needs no key; the launcher exports DGX_GATEWAY_API_KEY=not-needed.
+      # For the public edge, set the env var to your real Bearer key and change
+      # baseURL to the Cloudflare/LiteLLM edge URL.
+      apiKeyEnv: DGX_GATEWAY_API_KEY
+      api: openai-completions
+      # :8079 is the log-proxy (per-call observability). Never point clients at
+      # :8080 directly — deployed.yaml `gateway:` note.
+      baseURL: http://192.168.1.12:8079/v1
+      # TTFT on a long, unseen prompt is minutes; the contract says >= 1200 s.
+      timeoutMs: 1200000
+      streamIdleTimeoutMs: 1200000
+      defaultMaxTokens: 32768
+      compat:
+        # llama.cpp knows `system` + `max_tokens`; pi-ai would otherwise send
+        # `developer` role / `max_completion_tokens` to a reasoning model
+        # (docs/user/guide/providers.md "Request compatibility").
+        supportsDeveloperRole: false
+        maxTokensField: max_tokens
+        # The engine thinks unconditionally; never send reasoning_effort or any
+        # thinking toggle. Streamed `reasoning_content` is parsed regardless —
+        # pi-ai reads reasoning_content, reasoning, and reasoning_text, so the
+        # field flip at model swaps (§ the "read BOTH" rule) is already handled.
+        supportsReasoningEffort: false
+      models:
+        - id: qwen3.8-27b            # the only route the gateway serves
+          name: Qwen3.8 Flash-Next (DGX)
+          contextWindow: 262144
+          # Also becomes the per-request default cap. Thinking is charged
+          # against it; do not set below ~2000.
+          maxTokens: 32768
+          # No `reasoningEfforts`: a hand-declared model without it is treated
+          # as non-reasoning ON THE REQUEST side (nothing exotic sent on the
+          # wire), while thinking still streams back and renders. Exactly right
+          # for an always-on-thinking engine with no effort control.

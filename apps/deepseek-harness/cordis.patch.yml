@@ -1,0 +1,24 @@
+# DeepSeek Harness machine-local patch layer — seeded into
+# $DSH_HOME/cordis.patch.yml by run.sh. Applied after every bundle layer, for
+# every profile on this machine (docs/user/develop/basic/publish.md).
+#
+# Both overrides exist for one reason: the DGX trial engine is --parallel 1,
+# and a SECOND in-flight request aborts it for every caller (~2 min recovery).
+# A patch replaces the targeted row's whole config, so each row restates
+# everything it needs.
+
+# The default web bundle generates a session title with an EXTRA LLM call on
+# each session's first prompt — concurrent with the agent's own first request.
+# On the trial engine that is a guaranteed abort. The deterministic fallback
+# title (first words of the prompt) is used instead.
+- id: session-title-llm
+  disabled: true
+
+# Serialize tool calls. Tool calls themselves are local, but the subagent
+# delegation tool starts a child LLM loop, and the default of 10 parallel
+# calls per step lets one model turn launch several at once.
+- id: agent-loop
+  name: '@deepseek-ai/dsh-agent-loop'
+  config:
+    agents: []
+    maxParallelToolCalls: 1
