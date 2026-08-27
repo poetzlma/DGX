@@ -807,3 +807,35 @@ kill. Exclusive occupancy; restoring prod requires stopping the container
 FIRST (`cd ~/ds4-one-spark && ./start.sh down`, then
 `bin/restore-prod-ds4.sh`). Benchmarking was left to the operator; this entry
 records the wiring, not a verdict.
+
+## §47 Qwen3.8-Flash-Next trial is on the qwen3.8 route — KEPT for now (2026-08-27)
+
+Deployed the styles01/sparkrun-recipes runbook `qwen38-flash-next-image.md`
+(commit 035e227): unsloth Qwen3.8-Flash-Next UD-Q4_K_XL (~104 GiB, ~180B =
+125B MoE 6B-active + 51B n-gram PLE + 4B MTP) in the
+`ghcr.io/styles01/qwen38-flash-next:q4` container (llama.cpp qwen4exp fork,
+PR #27742), port :8000, 262k ctx. The 51B PLE table is CPU-pinned + mmap'd
+from NVMe, steady state ~95 GiB — EXCLUSIVE occupancy;
+`bin/trial-qwen38-flash-next.sh` stops the ds4-one-spark container first and
+`bin/hold-qwen38-flash-next-trial.sh` refuses to start the trial while it
+runs (GB10 hard-hangs on host OOM). Undo:
+`docker stop qwen38-flash-next-trial`, revert the yaml block, then
+`bin/restore-flash-after-trial.sh`.
+
+Measured 21.3 tok/s decode @700-tok coding gen (runbook claims 19-22 ✓);
+prefill at depth untested. **Operator decision 2026-08-27: keep it as the
+`qwen3.8-27b` route for now** — clients hit it transparently, same
+hold-script pattern as §46.
+
+Hard limits (runbook-verified): `--parallel 1` ONLY — a second in-flight
+request ABORTS the engine (`--restart on-failure:5` brings it back in ~2 min;
+set client concurrency to 1); KV stays f16; no MTP on this GGUF. Image bug:
+`/opt/qwen4exp/bin` is missing from LD_LIBRARY_PATH — the trial script wraps
+the entrypoint to prepend it. Thinking model: small max_tokens disappears
+into `reasoning_content` (same as Qwen3.6, §-see qwen36 notes).
+
+Same-day disk cleanup, 78→409 GB free: deleted 11 retired containers,
+~150 GB dead images (re-pullable), and ALL dormant ds4 rollback GGUFs
+(`~/ds4/gguf`, `~/entrpi-gguf` incl. the DSpark drafter). **rollback-to-ds4.sh
+and launch-ds4-entrpi.sh are dead until re-download** (`dl-*` scripts). Kept:
+ds4-one-spark (116G), all qwen3.8-27b quants, prod + dflash2 vLLM images.

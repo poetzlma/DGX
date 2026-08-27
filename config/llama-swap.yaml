@@ -9,13 +9,16 @@ healthCheckTimeout: 1800
 logLevel: info
 models:
   qwen3.8-27b:
-    # EVAL WINDOW 2026-08-21: route proxies the ds4-one-spark EXL3 lane
-    # (SparkInfer container, :8888). cmd is a hold script — the engine is
-    # docker-managed, NOT llama-swap-managed. Prod parked via
-    # bin/park-prod-ds4.sh; undo with bin/restore-prod-ds4.sh (stop the
-    # one-spark container FIRST — two engines = host OOM).
-    cmd: /home/max/llm-stack/bin/hold-ds4-one-spark.sh
-    proxy: http://127.0.0.1:8888
+    # TRIAL WINDOW 2026-08-27: route transparently serves the Qwen3.8-Flash-
+    # Next trial lane (container qwen38-flash-next-trial, llama.cpp qwen4exp
+    # :8000, 262k ctx, PARALLEL 1 — a 2nd in-flight request aborts the engine;
+    # --restart on-failure reloads it in ~2 min). cmd is a hold script — the
+    # engine is docker-managed, NOT llama-swap-managed.
+    # Undo: docker stop qwen38-flash-next-trial, restore the previous block
+    # (hold-ds4-one-spark.sh / proxy :8888 — see git history of this file),
+    # then bin/restore-flash-after-trial.sh.
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-next-trial.sh
+    proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
   deepseek-v4-flash-0731:
