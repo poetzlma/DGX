@@ -21,7 +21,7 @@ day-2 runbook, rollback procedures, and troubleshooting. Model-level detail:
 
 Two llama-swap groups (`config/llama-swap.full.bak`):
 
-- **`resident`** (`swap: false, exclusive: false, persistent: true`) — a **single** always-on model on the route `qwen3.8-27b`. **Since 2026-08-27 the slot is held by the Flash-Next trial** ([§47](decisions.md#47-qwen38-flash-next-trial-is-on-the-qwen38-route--kept-for-now-2026-08-27)) via the *hold-script pattern*: the `cmd:` is `bin/hold-qwen38-flash-next-trial.sh`, a `sleep infinity` that only ensures the docker-managed engine container (:8000) is up — llama-swap proxies to it but does not launch or kill it, so SIGTERM from a config reload does **not** stop the engine (`docker stop qwen38-flash-next-trial` does). The `on_startup` preload is **cleared** (since the 08-21 park, §46) and the vLLM prod (`bin/launch-vllm-qwen38-prod.sh`, :9030, held the slot 08-16 → 08-21) is parked — `bin/restore-prod-ds4.sh` brings it back after stopping the trial container. `ttl: 0` — no idle unload; `healthCheckTimeout: 1800` covers cold starts. (Previous eras are preserved as config backups: `llama-swap.yaml.bak.20260801-prelaguna-swap` (solo laguna), `…20260722-prelaguna` (the `nemotron-3-puzzle-75b` + `qwen3.6-35b-a3b-vision` pair split `0.55`/`0.28`), and `llama-swap.full.bak` (full roster).)
+- **`resident`** (`swap: false, exclusive: false, persistent: true`) — a **single** always-on model on the route `qwen3.8-27b`. **Since 2026-08-27 the slot is held by the Flash-Next trial** — llama.cpp until 09-02 ([§47](decisions.md#47-qwen38-flash-next-trial-is-on-the-qwen38-route--kept-for-now-2026-08-27)), patched vLLM since ([§48](decisions.md#48-flash-next-moves-to-patched-vllm--madvisemadv_random-on-the-ple-mmap-is-the-whole-speedup-2026-09-02)) — via the *hold-script pattern*: the `cmd:` is `bin/hold-qwen38-flash-dgx.sh`, a `sleep infinity` that only ensures the docker-managed engine container `qwen38-flash-dgx-trial` (:8000) is up — llama-swap proxies to it but does not launch or kill it, so SIGTERM from a config reload does **not** stop the engine (`docker stop qwen38-flash-dgx-trial` does). The block also carries `useModelName: qwen3.8-flash-next` because vLLM 404s on the route alias. The `on_startup` preload is **cleared** (since the 08-21 park, §46) and the vLLM prod (`bin/launch-vllm-qwen38-prod.sh`, :9030, held the slot 08-16 → 08-21) is parked — `bin/restore-prod-ds4.sh` brings it back after stopping the trial container. `ttl: 0` — no idle unload; `healthCheckTimeout: 1800` covers cold starts. (Previous eras are preserved as config backups: `llama-swap.yaml.bak.20260801-prelaguna-swap` (solo laguna), `…20260722-prelaguna` (the `nemotron-3-puzzle-75b` + `qwen3.6-35b-a3b-vision` pair split `0.55`/`0.28`), and `llama-swap.full.bak` (full roster).)
 - **`experiments`** (`swap: true, exclusive: true`) — the dormant pool. **At most one** member loads at a time; requesting a different one unloads the current and cold-loads the next. Each is a [copy-back model](#weight-offload--codeserver-copy-back): its weights rsync from codeserver first (+1–3 min, ~13 min for ds4), then the engine cold-loads (1–10 min vLLM, ~30–105 s for llama.cpp/ds4 binaries). `ttl: 3600`.
 
 > **⚠️ Swap-exclusive vs. itself, not vs. residents.** The `experiments` group only unloads *other experiments members* — it never evicts the resident. The resident holds ~90 GB of 121 GB, so a >25 GB neighbour will not fit, and **the GB10 hard-hangs on host OOM** with no remote recovery (it has, three times — latest 2026-08-15). Do not co-load by hand: **park the resident** with `bin/park-prod-ds4.sh` (points the live `cmd:` at `bin/eval-window-blocked.sh` *and* clears the `on_startup` preload, so neither a stray request nor a config reload can spawn a second engine), run the eval, then `bin/restore-prod-ds4.sh`. See [decision §37](decisions.md#37-ds4-quant-eval-the-upstream-host-registration-oom-hard-hang-2026-08-02) and [Troubleshooting](#troubleshooting).
@@ -73,17 +73,19 @@ sudo systemctl start|stop|restart|status llama-swap
 tail -f ~/llm-stack/logs/llama-swap.log
 tail -f ~/llm-stack/logs/llama-swap.err
 
-# Resident slot (route qwen3.8-27b) — TRIAL WINDOW since 2026-08-27 (§47):
-# the engine is the docker container qwen38-flash-next-trial (:8000);
-# llama-swap only proxies to it via a hold script and cannot stop it.
-docker logs --tail 50 qwen38-flash-next-trial
-tail -f ~/models/qwen38-flash-next/server.log
-curl -s http://127.0.0.1:8000/v1/models             # readiness
-curl -s http://127.0.0.1:8000/props                 # n_ctx / total_slots / modalities
-# Crash recovery during the trial is docker's --restart on-failure:5 — a 2nd
-# in-flight request aborts the engine (--parallel 1), ~2 min reload. The
+# Resident slot (route qwen3.8-27b) — TRIAL WINDOW v2 since 2026-09-02 (§48):
+# the engine is the docker container qwen38-flash-dgx-trial (patched vLLM,
+# :8000); llama-swap only proxies to it via a hold script and cannot stop it.
+docker logs --tail 50 qwen38-flash-dgx-trial       # "Application startup complete" = ready (~12 min boot)
+docker logs qwen38-flash-dgx-trial 2>&1 | grep -E 'Avg prompt throughput|PLE'   # engine stats line, incl. PLE gather ms/op
+curl -s http://127.0.0.1:8000/v1/models             # readiness (id qwen3.8-flash-next)
+curl -s http://127.0.0.1:8000/metrics | grep -E 'num_requests_(running|waiting)|prefix_cache'
+journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 3 one-offs at boot are known; rising = stop and look
+# Crash recovery is docker's --restart unless-stopped (~12 min reload). The
 # keepalive/watchdog crons are STRIPPED while prod is parked
 # (park-prod-ds4.sh); restore-prod-ds4.sh restores them with the prod lane.
+# The llama.cpp trial v1 container (qwen38-flash-next-trial, §47) is kept
+# STOPPED for rollback — never start it beside v2 (same :8000, host OOM).
 
 # When the vLLM prod holds the slot instead (after restore-prod-ds4.sh):
 docker logs --tail 50 vllm-qwen38-27b
@@ -110,13 +112,20 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 ### Roll the coding default back
 
 ```sh
-# CURRENT STATE (2026-08-27, §47): the route serves the Flash-Next TRIAL.
-# Unwind in this order — each step assumes the previous engine is STOPPED
-# (two engines = host OOM hard-hang):
-#   1. docker stop qwen38-flash-next-trial, revert the qwen3.8-27b block in
-#      config/llama-swap.yaml (git history), then EITHER
-#   2. bin/restore-flash-after-trial.sh  -> ds4-one-spark EXL3 lane (:8888, §46), OR
-#   3. bin/restore-prod-ds4.sh           -> the parked vLLM qwen3.8 prod (:9030, §42)
+# CURRENT STATE (2026-09-02, §48): the route serves the Flash-Next TRIAL v2
+# (patched vLLM, container qwen38-flash-dgx-trial). Unwind in this order —
+# each step assumes the previous engine is STOPPED (two engines = host OOM
+# hard-hang):
+#   0. Back to the llama.cpp trial v1 (§47): docker stop qwen38-flash-dgx-trial
+#      && docker start qwen38-flash-next-trial; yaml cmd -> hold-qwen38-flash-
+#      next-trial.sh and DROP useModelName (llama.cpp ignores the model field).
+#      Restores the c=1 abort rule + no vision + reasoning_content.
+#   1. Otherwise: revert the qwen3.8-27b block in config/llama-swap.yaml (git
+#      history for the :8888 hold script), then EITHER
+#   2. bin/restore-flash-after-trial.sh  -> ds4-one-spark EXL3 lane (:8888, §46)
+#      (removes BOTH trial containers), OR
+#   3. bin/restore-prod-ds4.sh           -> the parked 27B vLLM prod (:9030, §42)
+#      (stops the trial + EXL3 containers itself since 09-02)
 # The tiers below date from the ds4 era (pre-2026-08-16) and sit BEHIND those
 # steps. ⚠ Tiers 1–2 now ALSO need re-downloads: the ds4 + entrpi GGUFs were
 # deleted 2026-08-27 (§47) — bin/dl-* scripts re-fetch them.
@@ -275,7 +284,7 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 │   ├── gateway-setup.md                 # CONSUMER-FACING client setup (no infra detail — safe to share)
 │   ├── models.md                        # full model matrix + per-launcher details
 │   ├── operations.md                    # this file
-│   ├── decisions.md                     # decision log (§1–§47)
+│   ├── decisions.md                     # decision log (§1–§48)
 │   ├── benchmarks.md                    # bench tooling + historical archive
 │   ├── qwen3.6-27b-dflash.md            # deep DFlash writeup
 │   └── deepseek-v4-flash.md             # ds4 deep writeup

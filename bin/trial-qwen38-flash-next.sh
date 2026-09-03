@@ -15,14 +15,17 @@ set -euo pipefail
 MODEL_DIR=/home/max/models/qwen38-flash-next
 NAME=qwen38-flash-next-trial
 FLASH=deepseek-v4-flash-spark-deepseek-v4-flash-1
+V2=qwen38-flash-dgx-trial   # the vLLM trial that superseded this lane (§48), same :8000
 
 ls "$MODEL_DIR"/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf >/dev/null
 
-if [ "$(docker inspect -f '{{.State.Status}}' "$FLASH" 2>/dev/null)" = "running" ]; then
-  echo ">>> stopping $FLASH (exclusive occupancy required)"
-  docker stop "$FLASH"
-  sleep 5
-fi
+for other in "$FLASH" "$V2"; do
+  if [ "$(docker inspect -f '{{.State.Status}}' "$other" 2>/dev/null)" = "running" ]; then
+    echo ">>> stopping $other (exclusive occupancy + port 8000)"
+    docker stop "$other"
+    sleep 5
+  fi
+done
 
 docker rm -f "$NAME" 2>/dev/null || true
 

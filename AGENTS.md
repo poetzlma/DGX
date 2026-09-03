@@ -18,7 +18,7 @@ is current.
 |---|---|
 | Configure a **client**, pick a model id, debug a client-side failure | **[docs/gateway-setup.md](docs/gateway-setup.md)** — self-contained and safe to hand to an outside agent |
 | What the machine-readable contract says (routes, ctx, pricing, concurrency) | **[deployed.yaml](deployed.yaml)** — the `live:` block at the top is the whole client contract; everything under `not_serving:` is history and answers nothing today |
-| Why anything is configured the way it is | [docs/decisions.md](docs/decisions.md) (§1–§47, numbering is stable and cross-referenced from launchers) |
+| Why anything is configured the way it is | [docs/decisions.md](docs/decisions.md) (§1–§48, numbering is stable and cross-referenced from launchers) |
 | Change/inspect the running stack, roll back, troubleshoot | [docs/operations.md](docs/operations.md) |
 | Per-model and per-launcher detail | [docs/models.md](docs/models.md) |
 | Benchmark something | [docs/benchmarks.md](docs/benchmarks.md) — includes the traps that make numbers lie |
@@ -31,12 +31,18 @@ header in the same edit.
 
 ## Hard rules
 
-- **Do not send concurrent requests to the trial engine (2026-08-27 window,
-  §47).** The Flash-Next engine currently on the `qwen3.8-27b` route is
-  `--parallel 1`: a second in-flight request **aborts it** mid-generation for
-  every caller (~2 min auto-restart). That includes your own benches and smoke
-  tests — anything c≥2 against the gateway is a live outage, not a
-  measurement. Metadata GETs (`/v1/models`, `/props`) are fine.
+- **Do not bench or fan out against the live route casually (trial window v2,
+  §48).** Since 2026-09-02 the Flash-Next engine on `qwen3.8-27b` is vLLM with
+  `max-num-seqs 8`: extra requests **queue** — the 08-27 "a second request
+  aborts the engine" rule is gone. But every request you send shares one
+  engine with paying traffic: concurrent *cold* long prompts serialise on
+  prefill (4×30 k measured 59–67 s TTFT for everyone in the batch), and a
+  bench that misses the prefix cache is a slowdown for real users. Use unique
+  prompts for measurements (prefix cache + page cache both poison repeats),
+  keep c≤4, and do it when `/running` shows the lane idle. Metadata GETs
+  (`/v1/models`) are free. **If the llama.cpp lane (§47) is ever restored,
+  the hard c=1 rule returns with it** — check `deployed.yaml`
+  `max_concurrent_requests` first.
 - **Do not probe unknown gateway endpoints against the live stack.**
   `GET :8080/unload` unloads the running model and returns `200` — it reads like
   a status check and is not one.
@@ -50,6 +56,11 @@ header in the same edit.
 - **Do not raise the resident's `--gpu-memory-utilization` above 0.70.** 0.80+
   logged 60× NVRM `NV_ERR_NO_MEMORY` during warmup — the precursor to power
   cycle #3 ([§42](docs/decisions.md#42-qwen38-27b-nvfp4-is-the-coding-default-ds4-dormant-2026-08-16)).
+  That number is for the 27B vLLM prod launcher. The §48 Flash-Next trial
+  lane runs the recipe's **0.80** by design (79 GiB of weights need it; three
+  one-off NVRM lines at boot, silent after, 107/121 GB used) — do not raise
+  *that* either, and check `journalctl -k | grep NV_ERR_NO_MEMORY` after any
+  relaunch.
   (The old "never exceed 131 k context" rule was a *ds4* memory-floor
   constraint, [§41](docs/decisions.md#41-the-256-k-context-outage-a-memory-floor-that-refuses-instead-of-shrinking-2026-08-10).
   It binds again only after a rollback — the current resident serves the full

@@ -1,0 +1,28 @@
+diff --git a/src/vllm_ple_mmap.py b/src/vllm_ple_mmap.py
+index 6109e4e..d084743 100644
+--- a/src/vllm_ple_mmap.py
++++ b/src/vllm_ple_mmap.py
+@@ -49,6 +49,7 @@ import glob
+ import json
+ import logging
+ import math
++import mmap
+ import os
+ import re
+ import struct
+@@ -131,6 +132,15 @@ class MmapPleTable:
+             self.mm[idx] = np.memmap(
+                 path, dtype=np.uint8, mode="r", offset=offset, shape=(rows, row_bytes)
+             )
++            # Row gathers are random 160 B reads; without MADV_RANDOM every page
++            # fault pulls the device readahead window (measured 82 KiB/row on
++            # GB10, 12 GiB of NVMe reads per 300-token answer) and the hot set
++            # never stays cached. VLLM_PLE_MMAP_RANDOM=0 restores stock behaviour.
++            if _env_int("VLLM_PLE_MMAP_RANDOM", 1):
++                try:
++                    self.mm[idx]._mmap.madvise(mmap.MADV_RANDOM)
++                except (AttributeError, OSError) as e:
++                    logger.warning("PLE mmap: madvise(MADV_RANDOM) failed: %s", e)
+             self.rows_total += rows
+         self.pool = ThreadPoolExecutor(max_workers=max(1, int(workers)))
+         self.fast_rows = _env_int("VLLM_PLE_MMAP_FAST_ROWS", 512)

@@ -839,3 +839,120 @@ Same-day disk cleanup, 78→409 GB free: deleted 11 retired containers,
 (`~/ds4/gguf`, `~/entrpi-gguf` incl. the DSpark drafter). **rollback-to-ds4.sh
 and launch-ds4-entrpi.sh are dead until re-download** (`dl-*` scripts). Kept:
 ds4-one-spark (116G), all qwen3.8-27b quants, prod + dflash2 vLLM images.
+
+## §48 Flash-Next moves to patched vLLM — `madvise(MADV_RANDOM)` on the PLE mmap is the whole speedup (2026-09-02)
+
+The §47 lane had three pain points that no runbook fix addressed: `--parallel 1`
+(a second request *aborted* the engine), no working prefix cache, and no MTP —
+21 t/s solo on an engine whose paying traffic is ~100 k : 4 k with a
+load-bearing prefix. A 2026-09-02 survey found three ways out, all single-GB10:
+**(1)** the vLLM recipe `blazux/qwen3.8-Flash-DGX` — patched official Flash-Next
+vLLM image, mmaps the 51B n-gram PLE table from NVMe, working prefix cache
+(carries the Mamba-state prefix-cache fix), real concurrency, 262 k native;
+**(2)** the SGLang recipe `azampatti/GB10-3.8-Flash-Next` — fastest solo decode
+(35–44 t/s) but ctx capped at 200 k and single-concurrency; **(3)** stay on
+llama.cpp and wait for the MTP draft-head PR #27836 (+35–41 %, unmerged).
+Chose (1) for the traffic shape; (2) remains the answer if solo speed ever
+matters more than concurrency + prefix hits.
+
+**What runs.** `RadixArk/Qwen3.8-Flash-Next-NVFP4` (rev `7b71922`, 126 G in the
+HF cache) on the image `qwen38-flash-dgx`, built from `~/qwen3.8-Flash-DGX`
+@209646c (base `vllm/vllm-openai:qwen38-flash-next`, pinned by digest
+`fc120ece…`) plus our one patch (below). Container `qwen38-flash-dgx-trial`,
+host **:8000** — same port the §47 lane used, so the llama-swap block only
+changed its `cmd:` to `bin/hold-qwen38-flash-dgx.sh` and gained
+**`useModelName: qwen3.8-flash-next`**: vLLM 404s on the route alias, where
+llama.cpp ignored the `model` field entirely. Recipe knobs: `MODE=nvfp4`,
+`GPU_MEM=0.80` (the recipe's own long-running-service guidance — 0.875 OOM-killed
+a 300 k prefill with MTP on), `SEQS=8`, `MTP=2`, `PREFIX_CACHE=1`, `CTX=262144`;
+that expands to `--max-num-seqs 8 --enable-prefix-caching --enable-chunked-prefill
+--max-num-batched-tokens 8192 --speculative-config '{"method":"mtp",
+"num_speculative_tokens":2}' --reasoning-parser qwen3 --tool-call-parser
+qwen3_coder`, PIECEWISE cudagraphs (sizes 1…48), `kv auto`. Launcher:
+`bin/trial-qwen38-flash-dgx.sh` (stops the llama.cpp trial container, refuses to
+start beside the ds4-one-spark container). Boot: 79.4 GiB of weights in 621 s,
+KV pool 15.2 GiB = **535 874 tokens** (2.04× a full 262 k request), ~12 min to
+"Application startup complete". Three one-off NVRM `NV_ERR_NO_MEMORY` lines
+during weight load / graph capture, then silence — the same benign pattern as
+the EXL3 lane (§46), and none during the concurrency sweep. Host: 107 GB used of
+121, ~13 GB "available". The AGENTS rule "never above 0.70" was written for the
+27B vLLM prod launcher; this lane runs the recipe's 0.80 by design and is
+watched for the NVRM signature instead.
+
+**It was slow, and the hardware was not the reason.** First numbers (c=1,
+unique prompts): decode **15.6–17 t/s** — *below* the llama.cpp lane's 21.3 —
+and prefill **~420 t/s** on unique 10 k prompts against the recipe's claimed
+1500–2000. The engine's own stats line pinned it: ~65 ms per PLE gather op
+(~70 rows → ~1 ms/row = serialised NVMe page faults), ~99 major faults per
+step, ~20 MB of the 48 GiB table resident per shard, PSI full-stall 19 % of
+wall, and **12.3 GiB of NVMe reads per 300-token answer**. In isolation each
+160 B row read cost **82 KiB** of I/O. The recipe's `np.memmap` of the table
+never calls `madvise(MADV_RANDOM)`, so every row fault dragged in the device
+readahead window and evicted the hot rows from the ~18 GiB of page cache that
+fits next to a ~100 GiB resident engine. Red herring on the way: our own
+`nvme-readahead.service` (2026-04-14, `read_ahead_kb=8192`) — resetting it to
+128 live changed **nothing** by itself. Fix in the code, not in sysfs.
+
+**The patch** (`patches/qwen38-flash-dgx/ple-mmap-madv-random.patch`, one hunk in
+`src/vllm_ple_mmap.py`): after each shard's memmap is created,
+`self.mm[idx]._mmap.madvise(mmap.MADV_RANDOM)`; `VLLM_PLE_MMAP_RANDOM=0` restores
+stock behaviour. Image rebuilt `d5d3528f10db` (2026-09-02 13:52), container
+relaunched. Same prompts, same c=1: decode **24.6 / 27.4 / 29.6 / 24.4 t/s**
+(was 15–17; llama.cpp lane 21.3), prefill on unique 10.6 k prompts
+**1312 / 1808 / 1841 t/s** (was ~420), disk reads **785 MiB for 7 runs** (was
+330 GiB for 5), PLE gather 3–4 ms/op (was 65), TTFT 0.3 s on short prompts. The
+lane now meets or beats the recipe's claims. Worth an upstream PR to blazux;
+generalised in the operating rule *any mmap'd lookup table on this box needs
+MADV_RANDOM — measure the engine's `read_bytes` per request before blaming NVMe*.
+
+**Concurrency sweep** (patched image, SEQS 8, MTP 2, `/no_think`, 400-tok
+answers, unique prompts, 0 NVRM warnings):
+
+| prompt | c=1 | c=2 | c=4 | c=8 |
+|---|---:|---:|---:|---:|
+| ~40 tok, per stream | 27.9 | 21–23 | 17–19 | 14–15 |
+| ~40 tok, aggregate | 27.9 | 41.6 | 66 | 105 |
+| ~40 tok, TTFT | 0.3 s | | | 1.4 s |
+| ~30 k tok cold, per stream | 27 (TTFT 16.6 s ≈ 1800 t/s prefill) | | 6.5–17.6 (TTFT **59–67 s**) | |
+
+Reading: aggregate scales ~3.8× at c=8 on short prompts, but **four cold 30 k
+prompts serialise behind each other's prefill** (~1800 t/s shared) and chunked
+prefill starves the stream already decoding (aggregate incl. wait: 17.9 t/s).
+For our 100 k-prefix traffic, concurrency pays only when the prefix cache hits
+— which it now does (pre-patch: 10.6 k prompt 34 s → 11.8 s → 9.5 s on repeat).
+
+**Client contract, verified against the gateway 2026-09-03** (the §47 banner is
+wrong on every line): thinking is back in **`reasoning`** (the `qwen3` parser's
+field — the llama.cpp lane used `reasoning_content`; the flip count this month
+is three, clients must read both); **tool calling works** (auto tool choice +
+`qwen3_coder` parser, `finish_reason: tool_calls`, arguments parsed); **images
+work** (`Qwen4ExpForConditionalGeneration` loads its vision encoder; a 1×1 red
+PNG answered "Red") — vision is back on the stack after being dark since 08-27;
+**concurrency is a queue again**, up to 8 in flight; sampling defaults come from
+the model's `generation_config.json` (temp 1.0 / top_p 0.95 / top_k 20), which
+vLLM applies by default.
+
+**Host side, still open.** `/swap.img` (16 G, Ubuntu default) holds 5–7.5 G incl.
+~5 G of the vLLM processes on the *same NVMe as the table*; `vm.swappiness` is
+60. Suggested: swappiness 10 now, `swapoff` only at the next engine restart with
+headroom. `nvme-readahead.service` is still **enabled**, so `read_ahead_kb`
+returns to 8192 on reboot — harmless to this lane now that the mapping is
+MADV_RANDOM, and still useful for GGUF loads, so left alone. Disk 129 G free.
+
+**Rollback, four layers, in order** (each assumes the previous engine is stopped
+— one big engine at a time): (1) the llama.cpp lane is kept as a stopped
+container — `docker stop qwen38-flash-dgx-trial && docker start
+qwen38-flash-next-trial`, yaml `cmd:` → `hold-qwen38-flash-next-trial.sh`, drop
+`useModelName`; (2) `bin/restore-flash-after-trial.sh` → ds4-one-spark EXL3
+lane :8888 (§46) — now removes *both* trial containers; (3)
+`bin/restore-prod-ds4.sh` → the parked vLLM qwen3.8 prod :9030 (§42) — now stops
+the trial + EXL3 containers itself before waking prod; (4) `rollback-to-ds4.sh`
+is dead until the GGUFs are re-downloaded (§47).
+
+**Not yet tried:** `MODE=hybrid` (recipe: +~20 % decode via fp8 side layers;
+one-time `prepare-hybrid.sh`, +13 G disk), `VLLM_PLE_MMAP_PREWARM=1` (streams
+the table once at boot), `GPU_MEM=0.75` to leave more page cache (shrinks KV),
+`VLLM_PLE_MMAP_FAST_ROWS=0`. **Status: trial, kept on the route by operator
+decision like §47.** Not prod-blessed: nothing past 30 k has been measured on
+this engine, and quality against the parked 27B prod has not been evaluated on
+real traffic.

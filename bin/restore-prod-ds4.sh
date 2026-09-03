@@ -25,6 +25,11 @@ log "restoring from window opened $(awk -F= '/^parked_at=/{print $2}' "$PTR")"
 
 log "stopping any eval engines"
 docker rm -f vllm-qwen38-27b vllm-qwen38-dspark vllm-qwen38-dflash2 2>/dev/null || true
+# 2026-09-02 (§48): the route was held by docker-managed trial engines that
+# llama-swap cannot stop (hold-script pattern, §46-§48). Waking prod beside one
+# of them = host OOM hard-hang. `stop`, not `rm`: they stay restartable.
+docker stop qwen38-flash-dgx-trial qwen38-flash-next-trial \
+            deepseek-v4-flash-spark-deepseek-v4-flash-1 2>/dev/null || true
 pkill -f 'llama-server .*--port 909' 2>/dev/null || true
 pkill -f 'ds4-server .*--port 909'   2>/dev/null || true
 sleep 3

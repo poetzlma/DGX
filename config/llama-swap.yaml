@@ -9,15 +9,17 @@ healthCheckTimeout: 1800
 logLevel: info
 models:
   qwen3.8-27b:
-    # TRIAL WINDOW 2026-08-27: route transparently serves the Qwen3.8-Flash-
-    # Next trial lane (container qwen38-flash-next-trial, llama.cpp qwen4exp
-    # :8000, 262k ctx, PARALLEL 1 — a 2nd in-flight request aborts the engine;
-    # --restart on-failure reloads it in ~2 min). cmd is a hold script — the
-    # engine is docker-managed, NOT llama-swap-managed.
-    # Undo: docker stop qwen38-flash-next-trial, restore the previous block
-    # (hold-ds4-one-spark.sh / proxy :8888 — see git history of this file),
-    # then bin/restore-flash-after-trial.sh.
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-next-trial.sh
+    # TRIAL WINDOW v2 2026-09-02: route transparently serves Qwen3.8-Flash-Next
+    # on patched vLLM (blazux/qwen3.8-Flash-DGX; container qwen38-flash-dgx-trial,
+    # :8000, NVFP4, 262k ctx, seqs 8, MTP 2, prefix caching ON). vLLM only
+    # answers to model name qwen3.8-flash-next -> useModelName rewrites it.
+    # cmd is a hold script — the engine is docker-managed, NOT llama-swap-managed.
+    # Rollback to the llama.cpp trial (v1, 2026-08-27): docker stop
+    # qwen38-flash-dgx-trial && docker start qwen38-flash-next-trial, cmd ->
+    # hold-qwen38-flash-next-trial.sh, drop useModelName. Undo the whole trial:
+    # restore-flash-after-trial.sh (see git history for the :8888 block).
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-dgx.sh
+    useModelName: qwen3.8-flash-next
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
