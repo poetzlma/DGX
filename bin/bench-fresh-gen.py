@@ -18,7 +18,7 @@ import json, time, statistics, urllib.request, random, sys
 import os
 BASE  = os.environ.get("BENCH_BASE", "http://127.0.0.1:8080")
 URL   = BASE.rstrip("/") + "/v1/chat/completions"
-MODEL = os.environ.get("BENCH_MODEL", "qwen3.8-27b")
+MODEL = os.environ.get("BENCH_MODEL", "spark-code-vision")
 IDLE_OVERRIDE = os.environ.get("BENCH_IDLE")
 MAX_TOK = 400
 RUNS = 3

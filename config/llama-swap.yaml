@@ -1,4 +1,4 @@
-# PRODUCTION = qwen3.8-27b, served since 2026-09-07 by the Qwen3.8-Flash-Next lane
+# PRODUCTION = spark-code-vision (was qwen3.8-27b until 2026-09-07), served since 2026-09-07 by the Qwen3.8-Flash-Next lane
 # (NVIDIA official NVFP4 checkpoint, gitcommit90 dense-FP8 recipe; decisions §50).
 # The engine is a docker-managed container (qwen38-flash-next-one-spark, :8000,
 # --restart unless-stopped) — llama-swap only proxies to it through a hold
@@ -12,7 +12,12 @@
 healthCheckTimeout: 1800
 logLevel: info
 models:
-  qwen3.8-27b:
+  # ROUTE RENAMED 2026-09-07 (§51): qwen3.8-27b -> spark-code-vision. The old id
+  # named a 27B dense model this route stopped serving on 08-27 (weights deleted
+  # 09-07). The new id is model-agnostic: it is the box's coding+vision route,
+  # whatever engine holds it. Both ids answer until 2026-09-14; then the
+  # qwen3.8-27b block below is removed (LiteLLM keeps a mapped alias longer).
+  spark-code-vision:
     # PRODUCTION since 2026-09-07 (§50): NVIDIA official nvidia/Qwen3.8-Flash-Next-NVFP4
     # @fab0aecb on the gitcommit90 recipe (~/qwen38-flash-next-one-spark + our patches in
     # patches/qwen38-flash-next-one-spark/): dense side layers FP8 at load, MTP K=3,
@@ -25,6 +30,16 @@ models:
     # qwen38-flash-dgx image kept): stop this container, `docker update --restart
     # unless-stopped qwen38-flash-dgx-trial && docker start qwen38-flash-dgx-trial`,
     # cmd -> bin/hold-qwen38-flash-dgx.sh, useModelName -> qwen3.8-flash-next.
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-nvidia.sh
+    useModelName: Qwen3.8-Flash-Next-NVFP4
+    proxy: http://127.0.0.1:8000
+    checkEndpoint: /v1/models
+    ttl: 0
+  qwen3.8-27b:
+    # DEPRECATED alias of spark-code-vision — same engine, same container. Kept
+    # for direct :8079/:8080 clients until 2026-09-14 (the public gateway maps
+    # the old name at LiteLLM and does not need this block). The hold script is
+    # idempotent, so two resident members pointing at one container are fine.
     cmd: /home/max/llm-stack/bin/hold-qwen38-flash-nvidia.sh
     useModelName: Qwen3.8-Flash-Next-NVFP4
     proxy: http://127.0.0.1:8000
@@ -43,11 +58,12 @@ groups:
     exclusive: false
     persistent: true
     members:
-    - qwen3.8-27b
+    - spark-code-vision
+    - qwen3.8-27b   # deprecated alias, remove after 2026-09-14
 
 hooks:
   on_startup:
     preload:
-    - qwen3.8-27b   # spawns the hold script at llama-swap start -> re-arms the
+    - spark-code-vision   # spawns the hold script at llama-swap start -> re-arms the
                     # host-memory watchdog after a reboot (the engine container
                     # itself is restarted by docker.service)

@@ -16,7 +16,7 @@ machine-readable version of this page is [`deployed.yaml`](../deployed.yaml)
 Base URL   https://<gateway-host>/v1          — host supplied with your key
 API        OpenAI-compatible (chat completions, streaming, tool calls)
 Auth       Authorization: Bearer <your key>   — issued per client by the operator
-Model      qwen3.8-27b
+Model      spark-code-vision
 ```
 
 `<gateway-host>` is not published here; you receive it together with your key.
@@ -26,12 +26,12 @@ Everything below is independent of it.
 legacy aliases (`deepseek-v4-flash-0731`, `deepseek-v4-flash-ds4`,
 `laguna-s-2.1`, `nemotron-3-puzzle-75b`, `qwen3.6-27b`, `qwen3.6-35b-a3b`) are
 **retired** — they now return HTTP 400, and every key is scoped to
-`qwen3.8-27b` alone. If your client still sends one of those names, change the
+`spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is a deprecated alias until 2026-09-21, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
 model id; there is no alias to fall back on.
 
 **What you're talking to:** Qwen3.8-**Flash-Next** (180B MoE, 6B active), a
 reasoning model with a **262 144-token** context window, served under the same
-`qwen3.8-27b` model id — since **2026-09-07 on NVIDIA's official NVFP4
+`spark-code-vision` model id — since **2026-09-07 on NVIDIA's official NVFP4
 checkpoint** (production, no longer a trial). Rules that changed with it:
 concurrent requests **queue up to 6** (was 8); tool calls are parsed by
 `qwen3_xml` (same wire format, `finish_reason: tool_calls`); a repeated prompt
@@ -46,7 +46,7 @@ KEY=<your key>
 
 curl "$GATEWAY/v1/chat/completions" \
   -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{
-    "model": "qwen3.8-27b",
+    "model": "spark-code-vision",
     "messages": [{"role": "user", "content": "hi"}],
     "max_tokens": 4000,
     "stream": true
@@ -81,12 +81,12 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 |---|---|---|
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
-| `"model": "Qwen3.8-Flash-Next-NVFP4"` in responses | The engine's own name for the `qwen3.8-27b` route (was `qwen3.8-flash-next` until 09-07) | Nothing — keep sending `qwen3.8-27b` |
+| `"model": "Qwen3.8-Flash-Next-NVFP4"` in responses | The engine's own name for the `spark-code-vision` route (was `qwen3.8-flash-next` until 09-07) | Nothing — keep sending `spark-code-vision` |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
 | Image requests worked before 08-27, failed until 09-02, work since | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; verified 09-07 on a chart); check `deployed.yaml` `vision:` before relying on it |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
-| `404` or an error naming an unknown model | That model id isn't served | Use `qwen3.8-27b` |
-| An error on a model id you found in the docs | Every other id in the repo is **historical** — `qwen3.8-27b` is the only one served | Use `qwen3.8-27b` |
+| `404` or an error naming an unknown model | That model id isn't served | Use `spark-code-vision` |
+| An error on a model id you found in the docs | Every other id in the repo is **historical** — `spark-code-vision` is the only one served | Use `spark-code-vision` |
 | An authorization-style error on a model that exists | Your key isn't scoped to that model | Ask the operator to add it |
 | `GET /v1/models` seems to be missing models | **This endpoint returns only what *your key* is allowed to use — not the full roster.** | Don't infer availability from it; ask the operator |
 

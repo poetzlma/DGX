@@ -1098,3 +1098,49 @@ probed, not benchmarked; the four upstream prefix-cache PRs Radar105 backports
 retrieval cache suite is unqualified here. Worth sending upstream: fixes 1–4 to
 gitcommit90 (the recipe cannot have booted on a fresh GB10 as published), the
 `FP8_PB_WO` MoE dispatch to vLLM.
+
+## §51 The route is `spark-code-vision` — `qwen3.8-27b` was the name of a model we no longer serve (2026-09-07)
+
+**Problem.** The only route the gateway serves was called `qwen3.8-27b`, after the
+27B dense model it carried from the 08-16 cutover (§42). That model left the route
+on 08-27 and its weights were deleted this morning (§50); the route has served
+Qwen3.8-Flash-Next (180B MoE, 262 k context, vision) for eleven days under a name
+that says "27B". Every config, log directory, spend report and doc line carried
+the misdirection, and responses reporting `model: Qwen3.8-Flash-Next-NVFP4` made
+the mismatch visible to every client. Operator's call: rename to a model-agnostic
+id — the box's coding + vision route, whatever engine holds it.
+
+**Done, in this order (each step verified before the next):**
+1. `config/llama-swap.yaml`: model block renamed `spark-code-vision`; a second
+   block `qwen3.8-27b` points at the same hold script / container as a
+   deprecated alias for direct :8079/:8080 clients (llama-swap `aliases:` do
+   not route — feedback_llama_swap_alias_reload); both in the `resident` group,
+   preload `spark-code-vision`. Live-watched → applied on save; both ids
+   answered through log-proxy within seconds (per-request logs now land under
+   `logs/proxy/<date>/spark-code-vision/`).
+2. `deployed.yaml`: `live.model_id: spark-code-vision`, `aliases:
+   [qwen3.8-27b]` with a removal target of **2026-09-21**, `model_list` with
+   both names on `openai/spark-code-vision` and the **same price on both**
+   ($0.10 / $0.40 per 1M — a route without a price bills zero silently, §38).
+3. `.7` (cockroach `infra/`): drift check first (re-merged the old manifest ==
+   live `litellm-config.yaml`, no hand-edits to preserve), backups
+   `*.bak-20260907-094900`, manifest + merged config copied, `docker compose up
+   -d --force-recreate --no-deps litellm` (never `docker restart`), healthy in
+   40 s, `/v1/models` → both ids.
+4. **All 12 API keys** were scoped to `qwen3.8-27b` alone; `/key/update` added
+   `spark-code-vision` to each (verified: 0 keys missing the new name). Spend
+   history stays under the old name; new rows book under whichever id the
+   client sends.
+5. Completions through LiteLLM under both ids, billing rows non-zero for the
+   new id, public edge `llm.poetzl.org` up.
+
+**Client contract.** Send `"model": "spark-code-vision"`. `qwen3.8-27b` keeps
+working until 2026-09-21, then returns an unknown-model error like the six
+names retired 08-17. Responses still report the engine's own name,
+`Qwen3.8-Flash-Next-NVFP4`. Nothing else changed. Test-script defaults
+(`smoke-qwen38.py`, `bench-fresh-gen.py`) follow the new id.
+
+**Retire the alias (2026-09-21):** drop the `qwen3.8-27b` block from
+llama-swap, the second `model_list` entry from `deployed.yaml`, re-merge and
+recreate LiteLLM, `/key/update` each key to `["spark-code-vision"]`, and check
+`logs/proxy/<date>/qwen3.8-27b/` is empty for a week first.

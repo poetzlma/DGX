@@ -33,7 +33,7 @@ Usage: Q38_PORT=9030 python3 smoke-qwen38.py
 import json, os, re, sys, time, urllib.request, urllib.error
 
 PORT = int(os.environ.get("Q38_PORT", "9030"))
-MODEL = os.environ.get("Q38_MODEL", "qwen3.8-27b")
+MODEL = os.environ.get("Q38_MODEL", "spark-code-vision")
 DEEP_TOKENS = int(os.environ.get("Q38_DEEP_TOKENS", "30000"))
 BASE = f"http://127.0.0.1:{PORT}"
 SPECIALS = ["<|im_start|>", "<|im_end|>", "<|endoftext|>", "<|assistant|>",

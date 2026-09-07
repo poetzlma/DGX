@@ -9,7 +9,7 @@
 #                block answers a request today. Do not configure a client from it.
 #
 # Last verified against the running stack: 2026-09-07
-#   curl -s http://127.0.0.1:8080/running    # -> qwen3.8-27b, state ready, proxy :8000
+#   curl -s http://127.0.0.1:8080/running    # -> spark-code-vision (+ deprecated qwen3.8-27b), state ready, proxy :8000
 #   curl -s http://127.0.0.1:8000/v1/models  # -> ids Qwen3.8-Flash-Next-NVFP4 (+ -dense8), max_model_len 262144
 #   docker ps --filter name=qwen38-flash-next-one-spark   # -> Up, restart unless-stopped
 # If this file disagrees with those commands, the commands win and this file is
@@ -18,17 +18,20 @@
 # ═══════════════════════════════════════════════════════════════════════════
 # LIVE — the entire client contract
 # ═══════════════════════════════════════════════════════════════════════════
-# PRODUCTION since 2026-09-07 (decisions §50): the route id is unchanged, but it is
-# served by Qwen3.8-Flash-Next (180B MoE, 6B active) — NVIDIA's official NVFP4
+# PRODUCTION since 2026-09-07 (decisions §50). ROUTE RENAMED the same day (§51):
+# `spark-code-vision` replaces `qwen3.8-27b`, which named a 27B model this route
+# stopped serving on 08-27. The old id keeps working as a mapped alias until it is
+# retired (target 2026-09-21); switch clients now. The route is served by Qwen3.8-Flash-Next (180B MoE, 6B active) — NVIDIA's official NVFP4
 # checkpoint with dense side layers in FP8 — container qwen38-flash-next-one-spark
 # :8000. Client-visible deltas vs the 09-02/09-05 trial engines: responses report
 # model "Qwen3.8-Flash-Next-NVFP4" (was qwen3.8-flash-next), max 6 in flight (was
 # 8, then 4), KV pool 554k tokens (2 full-context requests), tools parsed by
 # qwen3_xml. Thinking field, vision, context window are UNCHANGED.
 live:
-  model_id: qwen3.8-27b            # put THIS id in new client configs
-  since: 2026-09-07                # production; docs/decisions.md §50.
-                                   # (route id dates from the 08-16 cutover §42;
+  model_id: spark-code-vision      # put THIS id in new client configs
+                                   # (renamed 2026-09-07 from qwen3.8-27b, §51)
+  since: 2026-09-07                # production; docs/decisions.md §50, rename §51.
+                                   # (the old id dated from the 08-16 cutover §42;
                                    # trial engines on it: llama.cpp 08-27 §47,
                                    # blazux vLLM 09-02 §48, MiaAI 09-05 §49.)
   status: production (docker-managed engine on the route; sole engine on the box)
@@ -89,19 +92,20 @@ live:
     top_p: 0.95                    # as every lane since 08-16. Do NOT
     top_k: 20                      # override with hosted-API generics.
 
-  # ── Aliases: NONE. Retired 2026-08-17. ────────────────────────────────
-  # `qwen3.8-27b` is the only route the gateway serves and the only model any
-  # key is scoped to. The six legacy names (deepseek-v4-flash-0731,
-  # deepseek-v4-flash-ds4, laguna-s-2.1, nemotron-3-puzzle-75b, qwen3.6-27b,
-  # qwen3.6-35b-a3b) were removed so `/v1/models` stops advertising a menu of
-  # routes that mostly 400. A client still sending one of those gets an
-  # unknown-model error — the fix is to change the client's model id, not to
-  # re-add the alias.
+  # ── Aliases: ONE, deprecated. ─────────────────────────────────────────
+  # `qwen3.8-27b` is the route's former id (2026-08-16 → 09-07). It is mapped
+  # to the same backend at LiteLLM and on every key so existing clients keep
+  # working; it is scheduled for removal 2026-09-21 — change the client's model
+  # id to `spark-code-vision` before then. The six older legacy names
+  # (deepseek-v4-flash-0731, deepseek-v4-flash-ds4, laguna-s-2.1,
+  # nemotron-3-puzzle-75b, qwen3.6-27b, qwen3.6-35b-a3b) were retired
+  # 2026-08-17 and return an unknown-model error.
   # NOTE the engine itself answers ONLY to `Qwen3.8-Flash-Next-NVFP4` (and the
   # honest alias `Qwen3.8-Flash-Next-NVFP4-dense8`); llama-swap rewrites the
   # route id via `useModelName` (vLLM 404s on unknown names). Responses carry
   # model: "Qwen3.8-Flash-Next-NVFP4" — do not treat that as an error.
-  aliases: []
+  aliases:
+    - qwen3.8-27b   # deprecated 2026-09-07, removal target 2026-09-21
 
   # ── Serving detail (operators; clients can ignore) ────────────────────
   engine:
@@ -154,12 +158,14 @@ gateway:
 # ═══════════════════════════════════════════════════════════════════════════
 # LiteLLM model_list — drop-in for the proxy config on .7
 # ═══════════════════════════════════════════════════════════════════════════
-# ONE ROUTE, deliberately (2026-08-17). The gateway serves exactly the model
-# that is loaded, and nothing else. Previously this list carried 18 names: the
+# ONE ROUTE, deliberately (2026-08-17) — plus, since 2026-09-07, its deprecated
+# former id as a second entry on the same backend (§51). The gateway serves
+# exactly the model that is loaded, and nothing else. Previously this list carried 18 names: the
 # resident, six legacy aliases, and eleven dormant lanes that returned HTTP 400
 # ("could not find suitable inference handler"). `/v1/models` advertised all of
 # them, so every client — human or agent — saw a menu where 11 of 18 items did
-# not exist. All 12 API keys are now scoped to `qwen3.8-27b` alone, so the
+# not exist. All 12 API keys are scoped to `spark-code-vision` + the deprecated
+# `qwen3.8-27b` alias (2026-09-07), so the
 # catalog, the allowlists, and the loaded engine finally agree.
 #
 # Re-adding a route means all three: an entry here, the model loadable in
@@ -170,10 +176,17 @@ gateway:
 # by a different model bills the wrong rate silently (§38). Verify with the
 # standing check — rows where `spend = 0 AND prompt_tokens > 0`.
 model_list:
-  - model_name: qwen3.8-27b
+  - model_name: spark-code-vision
     litellm_params:
-      model: openai/qwen3.8-27b
+      model: openai/spark-code-vision
       api_base: http://192.168.1.12:8079/v1
+      api_key: not-needed
+      input_cost_per_token: 0.0000001
+      output_cost_per_token: 0.0000004
+  - model_name: qwen3.8-27b          # DEPRECATED alias (renamed 2026-09-07, §51);
+    litellm_params:                  # same backend + same price so old clients
+      model: openai/spark-code-vision # keep working and keep being billed.
+      api_base: http://192.168.1.12:8079/v1   # Remove after 2026-09-21.
       api_key: not-needed
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000004
