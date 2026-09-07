@@ -1,0 +1,30 @@
+From d29ff4bccee5102da9959366d80f244b60807f59 Mon Sep 17 00:00:00 2001
+From: spark <spark@local>
+Date: Mon, 7 Sep 2026 08:32:32 +0200
+Subject: [PATCH 4/5] mtp overlay: also dispatch FP8_PB_WO (nightly's name for
+ FP8_BLOCK_SCALES) to Fp8MoEMethod
+
+---
+ runtime/overlays/mtp/mtp.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/runtime/overlays/mtp/mtp.py b/runtime/overlays/mtp/mtp.py
+index 9f38f75..e3aa76c 100644
+--- a/runtime/overlays/mtp/mtp.py
++++ b/runtime/overlays/mtp/mtp.py
+@@ -529,7 +529,11 @@ def _install_fp8_block_scales_moe() -> None:
+     def get_quant_method(self, layer, prefix):
+         if isinstance(layer, RoutedExperts) and not self.is_layer_excluded(prefix):
+             algo = self._resolve_quant_algo(prefix)
+-            if algo == "FP8_BLOCK_SCALES":
++            # LOCAL FIX 2026-09-07 (spark): vLLM nightly 8a728663 normalizes ModelOpt's
++            # "FP8_BLOCK_SCALES" to "FP8_PB_WO" when the draft quant config is built via
++            # VllmConfig.get_quantization_config, so the original match never fired here
++            # (drafter experts fell back to BF16 -> w2_weight_scale_inv load crash).
++            if algo in ("FP8_BLOCK_SCALES", "FP8_PB_WO"):
+                 info = None
+                 for cand in self._quantized_layer_prefix_candidates(prefix):
+                     info = self.quantized_layers.get(cand)
+-- 
+2.43.0
+

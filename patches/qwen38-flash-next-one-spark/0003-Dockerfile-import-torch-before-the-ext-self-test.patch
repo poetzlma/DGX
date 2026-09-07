@@ -1,0 +1,25 @@
+From 8c9a10bf7284b8cfcc85e8342a3a3c03120307f0 Mon Sep 17 00:00:00 2001
+From: spark <spark@local>
+Date: Mon, 7 Sep 2026 08:09:32 +0200
+Subject: [PATCH 3/5] Dockerfile: import torch before the ext self-test
+
+---
+ Dockerfile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/Dockerfile b/Dockerfile
+index 4c40c7b..5e7c7a9 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -24,7 +24,7 @@ ENV LIBRARY_PATH=${NV_PIP}/cu13/lib:${NV_PIP}/cudnn/lib:${NV_PIP}/cusparselt/lib
+ COPY runtime/ngram_gather /tmp/ngram_gather
+ RUN apt-get update && apt-get install -y --no-install-recommends build-essential ninja-build \
+  && cd /tmp/ngram_gather && python3 -m pip install --no-build-isolation . \
+- && python3 -c "import exllamav3_ext; print('exllamav3_ext OK', exllamav3_ext.__file__); assert hasattr(exllamav3_ext,'ngram_gather_cpu')" \
++ && python3 -c "import torch, exllamav3_ext; print('exllamav3_ext OK', exllamav3_ext.__file__); assert hasattr(exllamav3_ext,'ngram_gather_cpu')" \
+  && rm -rf /tmp/ngram_gather /root/.cache/pip /var/lib/apt/lists/*
+ RUN python3 -m compileall -q -j 0 /usr/local/lib/python3.12/dist-packages /usr/lib/python3.12 || true
+ 
+-- 
+2.43.0
+

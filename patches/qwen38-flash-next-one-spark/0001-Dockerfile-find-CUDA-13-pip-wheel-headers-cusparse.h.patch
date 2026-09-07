@@ -1,0 +1,73 @@
+From 1de62c8a30a211b4602e4d6a13ba6ccbd37e1e76 Mon Sep 17 00:00:00 2001
+From: spark <spark@local>
+Date: Mon, 7 Sep 2026 08:05:09 +0200
+Subject: [PATCH 1/5] Dockerfile: find CUDA 13 pip-wheel headers (cusparse.h) +
+ fail loudly if exllamav3 build fails (GB10 2026-09-07)
+
+---
+ Dockerfile          | 16 ++++++++++++++--
+ Dockerfile.upstream | 20 ++++++++++++++++++++
+ 2 files changed, 34 insertions(+), 2 deletions(-)
+ create mode 100644 Dockerfile.upstream
+
+diff --git a/Dockerfile b/Dockerfile
+index 4627c6a..cd90728 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -8,13 +8,25 @@ ENV DEBIAN_FRONTEND=noninteractive \
+     FLASHINFER_CUDA_ARCH_LIST=12.1a \
+     MAX_JOBS=2
+ 
++# LOCAL FIX 2026-09-07 (spark): the nightly base ships the CUDA 13 libraries as pip
++# wheels, so cusparse.h / cusolverDn.h / cublasLt.h live under
++# dist-packages/nvidia/cu13/include instead of /usr/local/cuda/include and the
++# torch extension build died with "fatal error: cusparse.h: No such file".
++# Point the compiler and linker at the wheel directories.
++ENV NV_PIP=/usr/local/lib/python3.12/dist-packages/nvidia
++ENV CPATH=${NV_PIP}/cu13/include:${NV_PIP}/cudnn/include:${NV_PIP}/cusparselt/include:${NV_PIP}/nccl/include
++ENV LIBRARY_PATH=${NV_PIP}/cu13/lib:${NV_PIP}/cudnn/lib:${NV_PIP}/cusparselt/lib:${NV_PIP}/nccl/lib
++
+ # The disk-streamed PLE path uses ExLlamaV3's ngram_gather_cpu extension.
++# LOCAL FIX: upstream chained "... && compileall || true", which let a failed pip
++# install produce a "successful" image without the extension. Fail loudly.
+ RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ninja-build \
+  && git clone https://github.com/turboderp-org/exllamav3 /tmp/exllamav3 \
+  && cd /tmp/exllamav3 \
+  && git checkout "${EXLLAMAV3_COMMIT}" \
+  && python3 -m pip install --no-build-isolation . \
+- && rm -rf /tmp/exllamav3 /root/.cache/pip /var/lib/apt/lists/* \
+- && python3 -m compileall -q -j 0 /usr/local/lib/python3.12/dist-packages /usr/lib/python3.12 || true
++ && python3 -c "import exllamav3_ext; print('exllamav3_ext OK', exllamav3_ext.__file__)" \
++ && rm -rf /tmp/exllamav3 /root/.cache/pip /var/lib/apt/lists/*
++RUN python3 -m compileall -q -j 0 /usr/local/lib/python3.12/dist-packages /usr/lib/python3.12 || true
+ 
+ ENTRYPOINT ["vllm", "serve"]
+diff --git a/Dockerfile.upstream b/Dockerfile.upstream
+new file mode 100644
+index 0000000..4627c6a
+--- /dev/null
++++ b/Dockerfile.upstream
+@@ -0,0 +1,20 @@
++# Pinned to the vLLM build used for the published measurements.
++ARG VLLM_IMAGE=vllm/vllm-openai:nightly-8a728663c1c3eeace834a95f5654fa653cc1998c
++FROM ${VLLM_IMAGE}
++
++ARG EXLLAMAV3_COMMIT=e648f1a131365aae15920073e761a3fa5a527654
++ENV DEBIAN_FRONTEND=noninteractive \
++    TORCH_CUDA_ARCH_LIST=12.1a \
++    FLASHINFER_CUDA_ARCH_LIST=12.1a \
++    MAX_JOBS=2
++
++# The disk-streamed PLE path uses ExLlamaV3's ngram_gather_cpu extension.
++RUN apt-get update && apt-get install -y --no-install-recommends git build-essential ninja-build \
++ && git clone https://github.com/turboderp-org/exllamav3 /tmp/exllamav3 \
++ && cd /tmp/exllamav3 \
++ && git checkout "${EXLLAMAV3_COMMIT}" \
++ && python3 -m pip install --no-build-isolation . \
++ && rm -rf /tmp/exllamav3 /root/.cache/pip /var/lib/apt/lists/* \
++ && python3 -m compileall -q -j 0 /usr/local/lib/python3.12/dist-packages /usr/lib/python3.12 || true
++
++ENTRYPOINT ["vllm", "serve"]
+-- 
+2.43.0
+

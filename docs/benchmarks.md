@@ -1,5 +1,7 @@
 # Benchmarking
 
+> Note (2026-09-07): the ds4 and 27B-era harnesses referenced below (`bench-ds4-*`, `smoke-ds4-0731.py`, `eval-qwen38-*`) were removed from `bin/` with their lanes; `git show 6fc0c32:bin/<name>` retrieves them. The current lane's harness is `bin/ab-flash-quality.py` (decisions §50).
+
 The bench tooling (all in `bin/`), plus the historical benchmark archive that
 documents each production era. Methodology gotchas worth knowing before running
 anything: spec-decode must never be benched with random text (acceptance

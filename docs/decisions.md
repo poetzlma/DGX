@@ -956,3 +956,145 @@ the table once at boot), `GPU_MEM=0.75` to leave more page cache (shrinks KV),
 decision like §47.** Not prod-blessed: nothing past 30 k has been measured on
 this engine, and quality against the parked 27B prod has not been evaluated on
 real traffic.
+
+## §49 Flash-Next trial v3: the MiaAI-Lab single-Spark recipe — faster, then quietly worse (2026-09-05 → 09-07)
+
+On 2026-09-05 the §48 lane (blazux recipe, RadixArk NVFP4, 24–30 t/s) was
+swapped for `MiaAI-Lab/Qwen3.8-Flash-Next-Single-DGX-Spark` @203834c (AGPL,
+created 09-04), serving `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4` = a mirror of
+`local-inference-lab`'s "work in progress" export: routed experts NVFP4, **every**
+dense side layer / shared expert / vision MXFP8, the 51B n-gram PLE table
+re-quantised to **NVFP4** (26.8 GiB vs 51 GB FP8), MTP experts W4A16. Same base
+image as blazux (`vllm/vllm-openai:qwen38-flash-next`), but the table went
+through vLLM's native PLE CPU-offload worker as a pre-packed 27 GB mmap
+(`~/.cache/vllm/ple_cache`, MADV_RANDOM), FULL decode CUDA graphs, MTP 3, FP8 KV.
+Container `vllm-fn-tp1` :8000, `GMU 0.780`, host reserve 26 GiB, memwatch
+watchdog. Gotcha on the way in: vLLM offline mode resolves the repo through the
+hub cache and needs `refs/main`; our flat curl download lacked it (first launch
+died with `LocalEntryNotFoundError`).
+
+**Measured 09-05 (c=1, temp 0, `/no_think`, unique prompts):** code 400 tok
+**41.8 / 40.3 t/s** (blazux 24–30), prose 30.9, cold 67 k prefill **1917 t/s**
+(TTFT 35 s), c=4 short **96 agg** (blazux 66), KV **16.6 GiB FP8 = 1 002 764
+tokens** (3.8× a full request), MTP-3 acceptance 60 % → ~2.8 tok/step. Prefix
+caching **worked** despite the recipe's own issue #6 (67 k repeat TTFT 35 → 4.5 s,
+cache-hit answers exact). Vision, tools, gateway all verified. It was the fastest
+single-Spark Flash-Next we had run.
+
+**Why it lasted two days.** A 09-07 sweep of everything published since 09-05
+(Radar105, tonyd2wild TP1, gitcommit90, bilikaz/myllmbox, the NVIDIA forum) turned
+up the quality signal we had flagged as "unvetted" on day one: in the recipe's
+own forum thread the blazux tool-eval author ranked it *blazux NVFP4 > blazux
+hybrid > MiaAI (best throughput, compromised quality)* — "responses less
+reliable, reasoning less consistent, noticeably worse" — a second user reverted
+for the same reason, and an independent verification repo reproduced its c=1
+claim at only 70–76 %. Our own same-harness A/B (below, §50) then caught it in
+the act: on a trivial `parse_duration` task the model dithered on one example
+string for 18 k characters of reasoning until it hit the 6000-token cap and
+emitted no code. A 4-bit n-gram table is where that money was saved. **Deleted
+09-07** (container, 99 GB checkpoint, packed table, hold script) after §50 went
+live; the recipe clone stays only because its `files/memwatch.sh` is the
+host-memory watchdog every lane on this box now uses.
+
+## §50 Qwen3.8-Flash-Next on NVIDIA's official NVFP4 + dense FP8 is PRODUCTION — quality over speed, and it turned out faster anyway (2026-09-07)
+
+**Decision.** Run the checkpoint with documented quality:
+`nvidia/Qwen3.8-Flash-Next-NVFP4` @`fab0aecb` (ModelOpt MSE-calibrated experts,
+NVIDIA's own 9-benchmark table within 0.7 pt of FP8, PLE table kept FP8) via
+`gitcommit90/qwen38-flash-next-nvfp4-one-spark` — the only single-Spark recipe
+that published a fidelity check (KL 0.040 / top-1 agreement 0.886 vs BF16 over
+2 019 positions) and the one whose speed lever is the same as blazux hybrid:
+dense GDN/attention/lm_head projections cast to FP8 (Marlin W8A16) **at load**,
+which is where 67 % of the decode step went on this checkpoint (9.5 GB of BF16
+dense weights per token). Native MTP K=3, prefix caching, C6, BF16 KV, disk-
+streamed PLE via a `preadv` thread pool, piecewise CUDA graphs, async scheduling
+**off** (the recipe reproduced a spec-decode race under C2+ with penalties /
+`min_tokens`). The alternative with equal quality and zero download — blazux
+hybrid on the RadixArk weights still on disk — stays as the rollback.
+
+**Disk.** 55 GB free before; the box was 815 GB used of which the live model was
+147 GB. Deleted with operator sign-off: the 27B rollbacks (nvfp4/bf16/fp8/
+autoround/dflash2 + two pinned images), every ds4 lane (`~/ds4-one-spark` 116 G,
+build trees, entrpi), the llama.cpp Flash-Next GGUF (104 G) + styles01 image, the
+rejected Qwen3.6-35B, retired drafters — **493 GB free**; then the Mia lane (§49)
+→ 473 GB free with the new checkpoint (124 GB) in place. Kept: RadixArk 126 G +
+`qwen38-flash-dgx` image (rollback), dormant copy-back lanes on codeserver. The
+launchers for deleted lanes were removed from `bin/` in the same commit;
+`rollback-to-ds4.sh`, `restore-prod-ds4.sh`, `cutover-qwen38.sh` and friends are
+history now, not tools.
+
+**The recipe did not build or boot on a GB10 as published — five fixes, in
+`patches/qwen38-flash-next-one-spark/`:** (1) the pinned vLLM nightly ships CUDA
+13 as pip wheels, so `cusparse.h` lives under `dist-packages/nvidia/cu13/include`
+and the extension build died — `CPATH`/`LIBRARY_PATH`; (2) the Dockerfile's
+trailing `|| true` had turned that failure into a "successful" image without the
+extension — made loud; (3) full ExLlamaV3 @e648f1a does not compile on aarch64
+(`__builtin_cpu_supports` in the AVX probes) and the overlay imports exactly one
+function from it, so a CPU-only `exllamav3_ext` shim ships `ngram_gather_cpu`
+verbatim (MIT) — verified bit-exact against a synthetic table, 0.07 ms/call
+warm; (4) the drafter still crashed at load with the exact error the recipe's
+overlay claims to fix (`mtp.layers.48.mlp.experts has no parameter
+w2_weight_scale_inv`): instrumenting the overlay showed the nightly resolves the
+drafter experts' algo as **`FP8_PB_WO`**, its name for `FP8_BLOCK_SCALES`, so
+the overlay's string match never fired and the drafter fell back to BF16 —
+match both (same root cause as the forum's "modelopt.py line 1780 FP8_PB_WO"
+fix); (5) `KV_GIB` 28 → **16**: boots at 24 and 20 GiB were killed by the
+watchdog during FlashInfer autotune / graph capture (MemFree 1.2–1.5 GiB,
+MemAvailable 5.9–6.3 GiB). The ledger from the watchdog samples: driver 108 GiB
+(75 GiB weights + 20 KV + ~13 drafter/graphs/workspaces) + 7 GiB container anon
+on a 121.6 GiB box. At 16 GiB: boot minimum 7 GiB available, steady **12.7 GiB**
+(Mia idled at 16.5), KV **554 044 BF16 tokens = 2.11×** a full 262 k request.
+Warm boot to `/health` **85 s** (compile cache), cold ~4 min. Benign: vLLM warns
+"no KV cache group could be identified as the draft model's" (overlay fix 4a
+does not take here) but prefix caching works through `disable_eagle_block_drop`
+— 64 000 hits / 130 125 queries after the harness.
+
+**A/B, same harness, same box, thinking ON, temp 0** (`bin/ab-flash-quality.py`:
+six coding tasks graded by *executing* the returned code against fixed asserts,
+a tool call, a 64 k three-needle retrieval cold + warm, c=1/c=4 decode; JSON in
+`logs/ab-flash-{mia,nvidia}-*.json`):
+
+| | Mia (§49) | NVIDIA + dense FP8 |
+|---|---:|---:|
+| graded tasks passed | 7 / 8 | **8 / 8** |
+| median code decode, thinking on | 37.5 t/s | **45.4 t/s** (40–54) |
+| reasoning tokens, refactor task (same answer) | 1 895 | **917** |
+| tool call (name + args) | pass | pass |
+| 64 k needles, cold / warm | 3/3 · 3/3 | 3/3 · 3/3 |
+| cold prefill @64 k | 1 807 t/s | 1 782 t/s |
+| **warm TTFT, 64 k repeat** | 2.25 s | **0.41 s** |
+| decode at 64 k depth | 55.3 | **60.5** |
+| c=1 / c=4 aggregate, `/no_think` | 41.7 / 114.5 | **46.2 / 120.5** |
+
+Every task used fewer reasoning tokens for a correct answer. The failed Mia task
+is the forum's "reasoning less consistent" made measurable. Vision verified
+through the gateway (a 116 KB bar chart: title, both axes and all six bar values
+read exactly; 3 191 prompt tokens, 10 s). Recipe smoke test PASS.
+
+**Client contract** (`deployed.yaml` is authoritative): route id unchanged;
+responses now report `"model": "Qwen3.8-Flash-Next-NVFP4"` (was
+`qwen3.8-flash-next`); thinking in **`reasoning`** (unchanged since 09-02);
+tools via the `qwen3_xml` parser (was `qwen3_coder`), `finish_reason: tool_calls`
+verified; **max 6 in flight** (was 8), extra requests queue; KV 554 k tokens so
+two full-context requests fit, not three; no `/no_think` needed for speed but
+`reasoning_effort: low` is the recipe author's agent default.
+
+**Made permanent.** Container `qwen38-flash-next-one-spark` runs `-d --restart
+unless-stopped` with rotated json logs (recipe `start.sh` patch 5), so
+docker.service brings it back after a reboot without user-systemd linger (which
+this host does not have). `bin/launch-qwen38-flash-nvidia.sh` refuses beside
+another engine or under 100 GiB free, launches, and arms the watchdog;
+`bin/hold-qwen38-flash-nvidia.sh` is the llama-swap `cmd:` **and is preloaded**
+at llama-swap start so the watchdog is re-armed after a reboot too. Rollback =
+the §48 blazux lane: RadixArk weights + `qwen38-flash-dgx` image are on disk;
+`docker update --restart unless-stopped qwen38-flash-dgx-trial && docker start
+qwen38-flash-dgx-trial` after stopping this container, yaml `cmd:` →
+`hold-qwen38-flash-dgx.sh`, `useModelName` → `qwen3.8-flash-next`.
+
+**Open.** No multi-hour soak yet; nothing past 64 k measured on this engine;
+FP8 KV untested (recipe ships BF16; the pool would roughly double); vision only
+probed, not benchmarked; the four upstream prefix-cache PRs Radar105 backports
+(#53798, #54076, #55390, #54713) are not in this build — the 250 k branch/
+retrieval cache suite is unqualified here. Worth sending upstream: fixes 1–4 to
+gitcommit90 (the recipe cannot have booted on a fresh GB10 as published), the
+`FP8_PB_WO` MoE dispatch to vLLM.

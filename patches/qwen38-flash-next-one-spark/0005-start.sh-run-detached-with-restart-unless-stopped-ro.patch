@@ -1,0 +1,29 @@
+From a0919652a46db3dd673ca523e0be02ca22efaac9 Mon Sep 17 00:00:00 2001
+From: spark <spark@local>
+Date: Mon, 7 Sep 2026 09:26:24 +0200
+Subject: [PATCH 5/5] start.sh: run detached with --restart unless-stopped +
+ rotated logs (production on spark)
+
+---
+ start.sh | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/start.sh b/start.sh
+index e7fa7f3..32b6e0a 100755
+--- a/start.sh
++++ b/start.sh
+@@ -24,7 +24,10 @@ docker rm -f "$NAME" >/dev/null 2>&1 || true
+ SPEC=$(printf '{"method":"mtp","num_speculative_tokens":%s,"disable_eagle_block_drop":true}' "$K")
+ KV_BYTES=$((KV_GIB * 1024 * 1024 * 1024))
+ 
+-exec docker run --rm --name "$NAME" --gpus all --network host --ipc host --shm-size 16g --stop-timeout 10 \
++# LOCAL CHANGE 2026-09-07 (spark): detached + restart policy so the engine survives
++# reboots via docker.service (user systemd needs linger here); rotated json logs.
++exec docker run -d --restart unless-stopped --log-opt max-size=100m --log-opt max-file=5 \
++  --name "$NAME" --gpus all --network host --ipc host --shm-size 16g --stop-timeout 10 \
+   --cap-add IPC_LOCK --ulimit memlock=-1 --ulimit stack=67108864 \
+   --add-host "$HOST_NAME:127.0.1.1" -e GLOO_SOCKET_IFNAME=lo \
+   -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+-- 
+2.43.0
+

@@ -1,31 +1,38 @@
-# PRODUCTION = qwen3.8-27b (cut over via bin/cutover-qwen38.sh; see that script
-# and bin/launch-vllm-qwen38-prod.sh headers for every measured rationale).
-# Rollback = bin/rollback-to-ds4.sh (order matters: stop qwen FIRST).
+# PRODUCTION = qwen3.8-27b, served since 2026-09-07 by the Qwen3.8-Flash-Next lane
+# (NVIDIA official NVFP4 checkpoint, gitcommit90 dense-FP8 recipe; decisions §50).
+# The engine is a docker-managed container (qwen38-flash-next-one-spark, :8000,
+# --restart unless-stopped) — llama-swap only proxies to it through a hold
+# script and rewrites the model name. Launcher: bin/launch-qwen38-flash-nvidia.sh.
+# Rollback (RadixArk/blazux lane, kept on disk): docs/operations.md.
 #
-# The deepseek lane below is deliberately BLOCKED, not removed: its route names
-# still exist at the gateway and a stray request must fail loudly rather than
-# spawn a second ~113 GB engine beside qwen (GB10 hard-hangs on host OOM).
+# The deepseek lane below is deliberately BLOCKED, not removed: its route name
+# still exists at the gateway and a stray request must fail loudly rather than
+# spawn a second engine beside the resident (GB10 hard-hangs on host OOM). Its
+# weights and launchers were DELETED 2026-09-07; the block is a tombstone.
 healthCheckTimeout: 1800
 logLevel: info
 models:
   qwen3.8-27b:
-    # TRIAL WINDOW v2 2026-09-02: route transparently serves Qwen3.8-Flash-Next
-    # on patched vLLM (blazux/qwen3.8-Flash-DGX; container qwen38-flash-dgx-trial,
-    # :8000, NVFP4, 262k ctx, seqs 8, MTP 2, prefix caching ON). vLLM only
-    # answers to model name qwen3.8-flash-next -> useModelName rewrites it.
-    # cmd is a hold script — the engine is docker-managed, NOT llama-swap-managed.
-    # Rollback to the llama.cpp trial (v1, 2026-08-27): docker stop
-    # qwen38-flash-dgx-trial && docker start qwen38-flash-next-trial, cmd ->
-    # hold-qwen38-flash-next-trial.sh, drop useModelName. Undo the whole trial:
-    # restore-flash-after-trial.sh (see git history for the :8888 block).
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-dgx.sh
-    useModelName: qwen3.8-flash-next
+    # PRODUCTION since 2026-09-07 (§50): NVIDIA official nvidia/Qwen3.8-Flash-Next-NVFP4
+    # @fab0aecb on the gitcommit90 recipe (~/qwen38-flash-next-one-spark + our patches in
+    # patches/qwen38-flash-next-one-spark/): dense side layers FP8 at load, MTP K=3,
+    # BF16 KV 16 GiB = 554k tokens (2.1x 262k), max-num-seqs 6, prefix caching ON,
+    # vision + tools on, thinking in `reasoning`. Same-harness A/B vs the 09-05 Mia
+    # lane: 8/8 vs 7/8 graded coding tasks, 45 vs 37.5 t/s median code, c=4 120 vs
+    # 114 agg, warm 64k TTFT 0.4 vs 2.25 s. Mia lane DELETED 09-07.
+    # Trial history on this route: llama.cpp 08-27 (§47) -> blazux vLLM 09-02 (§48)
+    # -> MiaAI 09-05 (§49) -> this (§50). Rollback = blazux lane (RadixArk weights +
+    # qwen38-flash-dgx image kept): stop this container, `docker update --restart
+    # unless-stopped qwen38-flash-dgx-trial && docker start qwen38-flash-dgx-trial`,
+    # cmd -> bin/hold-qwen38-flash-dgx.sh, useModelName -> qwen3.8-flash-next.
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-nvidia.sh
+    useModelName: Qwen3.8-Flash-Next-NVFP4
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
   deepseek-v4-flash-0731:
-    # PARKED (rollback target). Real launcher: bin/launch-ds4-entrpi.sh —
-    # restored ONLY by rollback-to-ds4.sh after qwen is stopped.
+    # TOMBSTONE. Weights, engine builds and launchers DELETED 2026-09-07 (§50);
+    # the block stays so a stray request to the retired name fails loudly.
     cmd: /home/max/llm-stack/bin/eval-window-blocked.sh
     proxy: http://127.0.0.1:9010
     checkEndpoint: /v1/models
@@ -40,4 +47,7 @@ groups:
 
 hooks:
   on_startup:
-    preload: []
+    preload:
+    - qwen3.8-27b   # spawns the hold script at llama-swap start -> re-arms the
+                    # host-memory watchdog after a reboot (the engine container
+                    # itself is restarted by docker.service)

@@ -31,13 +31,14 @@ model id; there is no alias to fall back on.
 
 **What you're talking to:** Qwen3.8-**Flash-Next** (180B MoE, 6B active), a
 reasoning model with a **262 144-token** context window, served under the same
-`qwen3.8-27b` model id — since **2026-09-02 on a new serving engine**. If you
-configured a client during the 2026-08-27 → 09-02 window, three of that
-window's rules are **reversed**: concurrent requests now **queue** (up to 8)
-instead of crashing the engine, **images work again**, and thinking is back
-in **`reasoning`** (not `reasoning_content`). Tool calling is **verified**.
-Responses report `"model": "qwen3.8-flash-next"` — that is the engine's own
-name for the route, not an error.
+`qwen3.8-27b` model id — since **2026-09-07 on NVIDIA's official NVFP4
+checkpoint** (production, no longer a trial). Rules that changed with it:
+concurrent requests **queue up to 6** (was 8); tool calls are parsed by
+`qwen3_xml` (same wire format, `finish_reason: tool_calls`); a repeated prompt
+prefix now returns its first token in well under a second (prefix cache).
+Unchanged: images work, thinking is in **`reasoning`** (not
+`reasoning_content`). Responses report `"model": "Qwen3.8-Flash-Next-NVFP4"` —
+that is the engine's own name for the route, not an error.
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -80,9 +81,9 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 |---|---|---|
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
-| `"model": "qwen3.8-flash-next"` in responses | The engine's own name for the `qwen3.8-27b` route | Nothing — keep sending `qwen3.8-27b` |
+| `"model": "Qwen3.8-Flash-Next-NVFP4"` in responses | The engine's own name for the `qwen3.8-27b` route (was `qwen3.8-flash-next` until 09-07) | Nothing — keep sending `qwen3.8-27b` |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
-| Image requests worked before 08-27, failed until 09-02, work again | Vision depends on which engine holds the route | Images are accepted again (`image_url`, data URIs included); check `deployed.yaml` `vision:` before relying on it |
+| Image requests worked before 08-27, failed until 09-02, work since | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; verified 09-07 on a chart); check `deployed.yaml` `vision:` before relying on it |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
 | `404` or an error naming an unknown model | That model id isn't served | Use `qwen3.8-27b` |
 | An error on a model id you found in the docs | Every other id in the repo is **historical** — `qwen3.8-27b` is the only one served | Use `qwen3.8-27b` |

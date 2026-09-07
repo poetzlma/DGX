@@ -34,3 +34,6 @@ memory/
 
 # Local quantized model weights (18 GB+) — never commit
 models/
+
+# helper scripts dropped next to logs during sessions
+logs/*.sh
