@@ -10,7 +10,7 @@
 #
 # Last verified against the running stack: 2026-09-07
 #   curl -s http://127.0.0.1:8080/running    # -> spark-code-vision (+ deprecated qwen3.8-27b), state ready, proxy :8000
-#   curl -s http://127.0.0.1:8000/v1/models  # -> ids Qwen3.8-Flash-Next-NVFP4 (+ -dense8), max_model_len 262144
+#   curl -s http://127.0.0.1:8000/v1/models  # -> id Qwen3.8-Flash-Next-hibrid48-uncensored (since 09-26, §52), max_model_len 262144
 #   docker ps --filter name=qwen38-flash-next-one-spark   # -> Up, restart unless-stopped
 # If this file disagrees with those commands, the commands win and this file is
 # a bug. Fix it in the same session.

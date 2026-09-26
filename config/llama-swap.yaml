@@ -30,8 +30,8 @@ models:
     # qwen38-flash-dgx image kept): stop this container, `docker update --restart
     # unless-stopped qwen38-flash-dgx-trial && docker start qwen38-flash-dgx-trial`,
     # cmd -> bin/hold-qwen38-flash-dgx.sh, useModelName -> qwen3.8-flash-next.
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-nvidia.sh
-    useModelName: Qwen3.8-Flash-Next-NVFP4
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-hibrid48.sh
+    useModelName: Qwen3.8-Flash-Next-hibrid48-uncensored
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
@@ -40,8 +40,8 @@ models:
     # for direct :8079/:8080 clients until 2026-09-14 (the public gateway maps
     # the old name at LiteLLM and does not need this block). The hold script is
     # idempotent, so two resident members pointing at one container are fine.
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-nvidia.sh
-    useModelName: Qwen3.8-Flash-Next-NVFP4
+    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-hibrid48.sh
+    useModelName: Qwen3.8-Flash-Next-hibrid48-uncensored
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0

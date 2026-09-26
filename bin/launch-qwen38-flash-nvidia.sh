@@ -28,7 +28,7 @@ set -u
 RECIPE=/home/max/qwen38-flash-next-one-spark
 NAME=qwen38-flash-next-one-spark
 MEMWATCH=/home/max/qwen38-flash-next-single-spark/files/memwatch.sh
-OTHERS="vllm-fn-tp1 qwen38-flash-dgx-trial qwen38-flash-next-trial"
+OTHERS="qwen38-flash-next vllm-fn-tp1 qwen38-flash-dgx-trial qwen38-flash-next-trial"
 
 start_memwatch() {
   pgrep -f "memwatch[.]sh $NAME" >/dev/null && return 0

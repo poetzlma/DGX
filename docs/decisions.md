@@ -1144,3 +1144,64 @@ names retired 08-17. Responses still report the engine's own name,
 llama-swap, the second `model_list` entry from `deployed.yaml`, re-merge and
 recreate LiteLLM, `/key/update` each key to `["spark-code-vision"]`, and check
 `logs/proxy/<date>/qwen3.8-27b/` is empty for a week first.
+
+## §52 The route serves the abliterated hibrid48 checkpoint on the bilikaz/myllmbox v4 recipe — speed lane, refusals removed, NVIDIA lane parked as rollback (2026-09-26)
+
+**Decision (operator's call).** `spark-code-vision` now serves
+`myllmbox/Qwen3.8-Flash-Next-hibrid48-uncensored` — Qwen3.8-Flash-Next with
+OrcaRouter's abliterated (refusal-removed) body, myllmbox's NVFP4 experts /
+GDN / lm_head / PLE table — on `bilikaz/qwen38-flash-next-recipe` tag **v4**
+(image `myllmbox/qwen38-flash-next-vllm:v4`, digest `51629f43…`, vLLM 0.30 +
+patches + a closed-source PLE table library). The gated HF repo was accepted
+by the operator; the recipe's README scopes the checkpoint to private use
+behind the operator's own moderation. The §50 NVIDIA lane is the rollback.
+
+**What runs.** Container `qwen38-flash-next` (:8000, `--restart
+unless-stopped`), clone `~/qwen38-flash-next-recipe`, weights 102 G under its
+`models/`, 31 G table map under its `cache/` (built once, 202 s). Recipe
+config kept except: KV pool **20 G bf16 = 615 348 tokens** (recipe 27 G — we
+keep ~18 GiB host margin for `memwatch.sh`, GB10 hard-hangs on host OOM),
+**max-num-seqs 8** (recipe 16), CUDA-graph capture sizes to 48, served name
+`Qwen3.8-Flash-Next-hibrid48-uncensored`. MTP **K=5** with probabilistic draft
+sampling + block verification, block-size 1632, Marlin MoE, async scheduling
+ON, cpuset on the X925 cores. Host: `vm.compaction_proactiveness=0`
+(persisted in `/etc/sysctl.d/99-myllmbox-compaction.conf`; the recipe measured
+~10 % from it). llama-swap: `bin/hold-qwen38-flash-hibrid48.sh` (idempotent,
+refuses beside any other Flash-Next container, re-arms memwatch),
+`useModelName` → the new served name; backup
+`config/llama-swap.yaml.bak.20260926-pre-hibrid48`. The old launcher's
+`OTHERS` list gained the new container name so the two lanes refuse each other.
+
+**Measured at cutover (same box, temp 0 unless noted):**
+
+| | hibrid48-uncensored v4 | NVIDIA §50 lane |
+|---|---|---|
+| c=1 code, thinking off | **72.6** tok/s | 46.2 |
+| c=1 code, thinking on | 50–53 | 40–54 |
+| c=4 aggregate, thinking off | **130.6** | 120.5 |
+| KV pool | 615 k tokens (2.35×) | 554 k (2.11×) |
+| boot | ~7.5 min first (map build) / ~4 min | 85 s warm / 4 min cold |
+| steady MemAvailable | ~18 GiB | ~12.7 GiB |
+
+Tools (`qwen3_xml`, `finish_reason: tool_calls`), vision (two-colour image
+read correctly through llama-swap), thinking in **`reasoning`**, gateway
+completion billed (spend > 0) — all verified 2026-09-26 21:1x. Thinking-on
+answers ran 3.5 k–8.8 k reasoning tokens with **no loop** (12-gram repeat ≤3)
+but a 4 k `max_tokens` request ended in `length` with empty content: clients
+using thinking need ≥ 10 k `max_tokens`. Three `NV_ERR_NO_MEMORY` lines during
+the weight load only (same boot pattern as §50), none since.
+
+**Not done / caveats.** `bin/ab-flash-quality.py` graded suite not run against
+this lane; no long-context (>64 k) or soak test; the image carries a binary we
+cannot audit and needs `--security-opt seccomp=unconfined`; recipe `stop.sh`
+**removes** the container (`docker rm -f`; weights + map stay, `run.sh`
+rebuilds in ~4 min). `gateway-setup.md` / `deployed.yaml` comments still say
+the engine answers as `Qwen3.8-Flash-Next-NVFP4` — it now answers as
+`Qwen3.8-Flash-Next-hibrid48-uncensored`.
+
+**Rollback to §50 (NVIDIA lane, container `qwen38-flash-next-one-spark`,
+Exited, restart=no):** `docker stop qwen38-flash-next && pkill -f
+"memwatch.sh qwen38-flash-next "`, then `docker update --restart
+unless-stopped qwen38-flash-next-one-spark && bin/launch-qwen38-flash-nvidia.sh`,
+then restore `config/llama-swap.yaml` from the `.bak.20260926-pre-hibrid48`
+(live-watched = the route flip). ~2 min warm.

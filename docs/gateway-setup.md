@@ -37,8 +37,11 @@ concurrent requests **queue up to 6** (was 8); tool calls are parsed by
 `qwen3_xml` (same wire format, `finish_reason: tool_calls`); a repeated prompt
 prefix now returns its first token in well under a second (prefix cache).
 Unchanged: images work, thinking is in **`reasoning`** (not
-`reasoning_content`). Responses report `"model": "Qwen3.8-Flash-Next-NVFP4"` —
-that is the engine's own name for the route, not an error.
+`reasoning_content`). Responses report `"model": "Qwen3.8-Flash-Next-hibrid48-uncensored"`
+(since 2026-09-26; `Qwen3.8-Flash-Next-NVFP4` before that) — that is the
+engine's own name for the route, not an error. Since 2026-09-26 the route
+queues up to **8** concurrent requests and the model runs without built-in
+refusals; with thinking on, budget **≥ 10 000 `max_tokens`**.
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -81,7 +84,7 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 |---|---|---|
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
-| `"model": "Qwen3.8-Flash-Next-NVFP4"` in responses | The engine's own name for the `spark-code-vision` route (was `qwen3.8-flash-next` until 09-07) | Nothing — keep sending `spark-code-vision` |
+| `"model": "Qwen3.8-Flash-Next-hibrid48-uncensored"` in responses | The engine's own name for the `spark-code-vision` route (was `Qwen3.8-Flash-Next-NVFP4` until 09-26) | Nothing — keep sending `spark-code-vision` |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
 | Image requests worked before 08-27, failed until 09-02, work since | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; verified 09-07 on a chart); check `deployed.yaml` `vision:` before relying on it |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
