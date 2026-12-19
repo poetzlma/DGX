@@ -6,7 +6,7 @@ nothing about the serving infrastructure behind it, deliberately. If you are
 operating the stack rather than calling it, see
 [operations.md](operations.md) instead.
 
-*Current as of 2026-09-03. The served model changes every few weeks; the
+*Current as of 2026-12-19. The served model changes every few weeks; the
 machine-readable version of this page is [`deployed.yaml`](../deployed.yaml)
 (`live:` block), and it is the tiebreaker if the two ever disagree.*
 
@@ -26,22 +26,26 @@ Everything below is independent of it.
 legacy aliases (`deepseek-v4-flash-0731`, `deepseek-v4-flash-ds4`,
 `laguna-s-2.1`, `nemotron-3-puzzle-75b`, `qwen3.6-27b`, `qwen3.6-35b-a3b`) are
 **retired** — they now return HTTP 400, and every key is scoped to
-`spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is a deprecated alias until 2026-09-21, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
+`spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is still mapped as a deprecated alias, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
 model id; there is no alias to fall back on.
 
-**What you're talking to:** Qwen3.8-**Flash-Next** (180B MoE, 6B active), a
-reasoning model with a **262 144-token** context window, served under the same
-`spark-code-vision` model id — since **2026-09-07 on NVIDIA's official NVFP4
-checkpoint** (production, no longer a trial). Rules that changed with it:
-concurrent requests **queue up to 6** (was 8); tool calls are parsed by
-`qwen3_xml` (same wire format, `finish_reason: tool_calls`); a repeated prompt
-prefix now returns its first token in well under a second (prefix cache).
-Unchanged: images work, thinking is in **`reasoning`** (not
-`reasoning_content`). Responses report `"model": "Qwen3.8-Flash-Next-hibrid48-uncensored"`
-(since 2026-09-26; `Qwen3.8-Flash-Next-NVFP4` before that) — that is the
-engine's own name for the route, not an error. Since 2026-09-26 the route
-queues up to **8** concurrent requests and the model runs without built-in
-refusals; with thinking on, budget **≥ 10 000 `max_tokens`**.
+**What you're talking to:** since **2026-12-19**, Mistral 5 **Nano** (95B MoE,
+~7B active), a reasoning model, served under the same `spark-code-vision`
+model id. It was put on the route after a smoke test only, so treat the
+numbers below as provisional. Rules that changed with it:
+
+- concurrent requests **queue above 4** (was 8);
+- thinking is **always on** — it cannot be disabled;
+- `reasoning_effort` accepts only `low`, `high` (default) or `max`; any
+  other value (`medium`, `xhigh`, …) returns **HTTP 400**;
+- `chat_template_kwargs` returns **HTTP 400** — remove it from requests
+  (so `enable_thinking: false` now fails instead of working);
+- responses report `"model": "nemochonk"` — that is the engine's own name
+  for the route, not an error.
+
+Unchanged: images work, tool calls use the same wire format
+(`finish_reason: tool_calls`), thinking is in **`reasoning`** (not
+`reasoning_content`).
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -63,16 +67,18 @@ configuration errors. Set these explicitly.
 
 | Setting | Value | What goes wrong otherwise |
 |---|---|---|
-| **Context window** | `262144` | A client that declares less silently wastes most of the window; one that declares more builds prompts the model will refuse, with no warning at config time. |
-| **Request timeout** | **≥ 1200 s** | Time-to-first-token is under a second on a cached prefix and ~1 minute on a fresh 100 k prompt — but when several clients send fresh long prompts at once they wait for each other's prefill (four fresh 30 k prompts measured ~1 minute each). A 60–120 s timeout aborts *after* the expensive work is done, and the retry repeats it. |
-| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This engine puts thinking in **`reasoning`**. The one before it used `reasoning_content`, the one before that `reasoning` — it flips at engine swaps (three times this month). A client reading only one field silently shows empty responses. |
-| **`max_tokens`** | ≥ 2000 for real work | Thinking is charged against the same budget. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length`. |
-| **Concurrent requests** | **≤ 4 per client** | The engine accepts 8 in flight and **queues** the rest — nothing crashes any more. But per-request speed halves by c=4 and cold long prompts serialise on prefill, so agent fan-out mostly buys latency. Keep prompt prefixes stable so parallel calls hit the cache. |
+| **Context window** | `262144` | A client that declares less silently wastes most of the window. The current engine would accept more (up to 1 048 576), but nothing beyond short prompts has been tested on it here — stay at 262 144 until this page says otherwise. |
+| **Request timeout** | **≥ 1200 s** | Long fresh prompts take time before the first token, and when several clients send them at once they wait for each other. A 60–120 s timeout aborts *after* the expensive work is done, and the retry repeats it. (Not yet re-measured on the current engine.) |
+| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This engine puts thinking in **`reasoning`**. The field name has flipped at engine swaps before. A client reading only one field silently shows empty responses. |
+| **`max_tokens`** | ≥ 2000 for real work | Thinking is charged against the same budget and cannot be turned off. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length`. |
+| **`reasoning_effort`** | omit, or `low` / `high` / `max` | Any other value is rejected with HTTP 400. `low` is the cheapest setting; there is no "off". |
+| **Concurrent requests** | **≤ 4 per client** | The engine accepts 4 in flight and **queues** the rest. Keep prompt prefixes stable across parallel calls. |
 
-Leave sampling alone unless you have a reason: the model ships its own
-recommended defaults (`temperature 1.0`, `top_p 0.95`, `top_k 20`) and the
-gateway does not override them. Sending hosted-API generics (e.g. `temperature
-0.0`) measurably degrades this model.
+Sampling: the model's vendor recommends `temperature 1.0`, `top_p 1.0`,
+`min_p 0.005`. It has not been verified that the gateway applies these when
+you send nothing, so send them explicitly if you care. (Hosted-API generics
+such as `temperature 0.0` measurably degraded the previous model; not
+measured for this one.)
 
 Streaming is supported and recommended: on a long prompt it's the difference
 between watching progress and guessing whether you're hung. Reasoning streams
@@ -84,9 +90,10 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 |---|---|---|
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
-| `"model": "Qwen3.8-Flash-Next-hibrid48-uncensored"` in responses | The engine's own name for the `spark-code-vision` route (was `Qwen3.8-Flash-Next-NVFP4` until 09-26) | Nothing — keep sending `spark-code-vision` |
+| `"model": "nemochonk"` in responses | The engine's own name for the `spark-code-vision` route (earlier engines reported Qwen names) | Nothing — keep sending `spark-code-vision` |
+| `400` mentioning `reasoning_effort` or `chat_template` | The current engine accepts `reasoning_effort` only as `low`/`high`/`max` and rejects `chat_template_kwargs` | Drop `chat_template_kwargs`; send a supported effort or none |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
-| Image requests worked before 08-27, failed until 09-02, work since | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; verified 09-07 on a chart); check `deployed.yaml` `vision:` before relying on it |
+| Image requests behave differently than last month | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; a trivial image verified 12-19 on the current engine); check `deployed.yaml` `vision:` before relying on it |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
 | `404` or an error naming an unknown model | That model id isn't served | Use `spark-code-vision` |
 | An error on a model id you found in the docs | Every other id in the repo is **historical** — `spark-code-vision` is the only one served | Use `spark-code-vision` |

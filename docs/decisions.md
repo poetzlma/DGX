@@ -1205,3 +1205,104 @@ Exited, restart=no):** `docker stop qwen38-flash-next && pkill -f
 unless-stopped qwen38-flash-next-one-spark && bin/launch-qwen38-flash-nvidia.sh`,
 then restore `config/llama-swap.yaml` from the `.bak.20260926-pre-hibrid48`
 (live-watched = the route flip). ~2 min warm.
+
+## §53 The route serves Mistral 5 Nano (NVFP4) on the sojufx recipe — operator's call, smoke-tested only (2026-12-19)
+
+**Decision (operator's call).** `spark-code-vision` now serves **Mistral 5
+Nano** — `NemoChonk-Nano-95B-A7B-Preview` (95B MoE, ~7B active, released
+2026-12-16/17) from the community checkpoint
+`sojufx/NemoChonk-Nano-95B-A7B-Preview-NVFP4` (routed experts in NVFP4), on
+the recipe `sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark` @`e83e95a`:
+Mistral's vLLM fork `mistral/Mistral5-NemoChonk-Preview` @`16916ca` plus the
+recipe's two patch sets (SM121 support, "Florian ports"), built locally as
+image `nemochonk-spark:nvfp4` (49 GB). NVFP4 was chosen because it is the
+format GB10 accelerates natively and the recipe reported the best
+single-Spark throughput of the day-three options. The Qwen hibrid48 lane
+(§52) is the rollback.
+
+**What runs.** Container `nemochonk` (`127.0.0.1:8000` — loopback only,
+unlike the Qwen lanes' `0.0.0.0`; `--restart unless-stopped`), clone
+`~/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark`, weights 62 G in
+`~/models/NemoChonk-Nano-95B-A7B-Preview-NVFP4` (fetched with
+`bin/dl-hf-repo-parallel.sh`, sizes verified against the HF listing; **no
+revision pin** — the recipe does not pin one). Recipe defaults kept — mixed
+NVFP4/FP8 trunk, FP8 output head with 2-bit screen, b12x decode MoE, MTP
+depth 1 with a 32K-vocab drafter head, adaptive top-k experts,
+`max-num-seqs 4`, `max-model-len 1048576`, tool/reasoning parser `mistral` —
+**except `--gpu-memory-utilization 0.70`** (recipe 0.80), per the house rule
+that 0.80+ has preceded host-OOM hangs here. At 0.70 the KV pool is
+**3,953,482 tokens** (3.77x a full 1M request). llama-swap:
+`bin/hold-nemochonk-nano.sh` (same pattern as the hibrid48 hold script:
+idempotent, refuses beside any Qwen container or under 100 GiB
+MemAvailable, re-arms `memwatch.sh`), `useModelName` → `nemochonk`; backup
+`config/llama-swap.yaml.bak.20261219-pre-nemochonk`. The hibrid48 hold
+script's `OTHERS` list gained `nemochonk`, and `qwen38-flash-next` was set
+to `--restart no`, so the two lanes cannot come up side by side.
+
+**Vetting before the build.** `build.sh`, `start.sh`, the Dockerfile, both
+FlashInfer patch scripts and the q2head sources were read in full; both
+patch diffs were scanned for network, subprocess and file access (only
+`os.environ` reads found). Not audited: the base image
+(`lmsysorg/sglang@sha256:ee7b5f2e…`, pinned by digest), the vLLM wheel from
+`wheels.vllm.ai`, Mistral's fork itself, and the numerical correctness of
+the kernels.
+
+**Measured at cutover (this box, one run each — not a benchmark):**
+
+| | Mistral 5 Nano (this lane) |
+|---|---|
+| c=1 code decode, 700 tokens, temp 0, thinking on (default `high`) | 65.3 tok/s, TTFT 0.31 s |
+| first boot (weights from page cache, FlashInfer JIT, graphs) | 510 s |
+| weight load | 59.16 GiB in 46 s |
+| steady host memory | driver ~86 GiB, MemAvailable ~30 GiB |
+| `NV_ERR_NO_MEMORY` during load/warmup | 0 new |
+| build | 77 min wall (50 min of it the base-image pull), FlashInfer MoE compile ~12 min |
+
+Verified through llama-swap (:8080) and the log-proxy (:8079), and one chat
+completion through the LiteLLM edge with a scoped key: chat, a tool call
+(`finish_reason: tool_calls`, arguments parsed), a solid-colour PNG data URI
+read correctly, streaming, thinking in **`reasoning`**.
+
+**Client-visible changes (breaking for some clients).**
+- max **4** in flight (was 8); the rest queue.
+- Thinking **cannot be switched off**. `reasoning_effort` accepts only
+  `low | high | max` (default `high`); any other value — including the
+  Qwen-era `medium` / `xhigh` — returns **HTTP 400**.
+- `chat_template_kwargs` returns **HTTP 400** ("chat_template is not
+  supported for Mistral tokenizers"), so `enable_thinking: false` now fails
+  instead of being honoured.
+- Responses report `"model": "nemochonk"`.
+- Engine context is 1,048,576; the published client setting stays 262,144
+  until a long-context test has run here.
+
+**Not done / caveats.**
+- **Licence.** The weights ship under the *Mistral 5 Ecosystem Open-Weight
+  License*. Its section 2 requires a separate commercial licence from
+  Mistral before any use if the licensee "operates a Model as a Service
+  business", defined as giving third parties inference access (e.g. via API)
+  with meaningful control over the inputs; section 3 exempts only temporary
+  internal evaluation that does not expose the model to third parties. This
+  route sells API access to third-party keys. Whether that is covered is the
+  operator's question to settle with Mistral — it was **not** settled before
+  the cutover.
+- `bin/ab-flash-quality.py` graded suite not run; no long-context (the
+  recipe author tested to 60k, nothing above ~1k here), no concurrency and no
+  soak test. The recipe's own numbers (70.8 tok/s c=1, 164.7 at c=4,
+  perplexity 4.30 vs 4.14 BF16) are the author's, on 0.80.
+- The default mixed NVFP4/FP8 trunk trades a little quality for speed;
+  `TRUNK=fp8` is the recipe's lower-drift setting (not tried).
+- Preview model on a three-day-old single-author recipe (7 stars at cutover).
+- The FlashInfer `fp4_gemm` JIT result lives in the container's writable
+  layer: `docker restart`/reboot keep it, `docker rm` + re-create repeats
+  the ~8.5 min first boot. Stop with `docker stop -t 60 nemochonk`, not `rm`.
+- Gateway price was left at the Qwen rate ($0.10 / $0.40 per 1M) — re-check
+  per §38.
+- Route downtime for the cutover: 15:10 → 16:37 (weights download + build
+  ran with the old engine stopped, per the one-big-consumer rule).
+
+**Rollback to §52 (hibrid48, container `qwen38-flash-next`, Exited,
+restart=no; weights + table map still on disk):** `docker stop -t 60
+nemochonk`, wait for `memwatch.sh nemochonk` to exit, then restore
+`config/llama-swap.yaml` from the `.bak.20261219-pre-nemochonk` (live-watched
+= the route flip; the hibrid48 hold script re-creates the container via the
+recipe's `run.sh`, ~4 min, and sets its restart policy back).

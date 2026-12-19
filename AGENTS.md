@@ -31,6 +31,18 @@ header in the same edit.
 
 ## Hard rules
 
+- **Know which engine is resident before applying the rules below (2026-12-19,
+  §53).** Today it is **Mistral 5 Nano** in the docker container `nemochonk`
+  (127.0.0.1:8000, `max-num-seqs 4`, `--gpu-memory-utilization 0.70`, ~86 GiB
+  of driver memory, ~30 GiB MemAvailable), held by
+  `bin/hold-nemochonk-nano.sh`. The Flash-Next numbers further down (c=8
+  queueing, the 0.80 trial lane, 262 144 as the engine maximum) describe the
+  **stopped** Qwen lanes; the memory and no-second-engine rules apply
+  unchanged. Stop the resident with `docker stop -t 60 nemochonk` — do not
+  `docker rm` it casually: a re-created container recompiles a kernel on its
+  first boot (~8.5 min). This lane has had a smoke test only; there is no
+  measured long-context or concurrency behaviour to lean on.
+
 - **Do not bench or fan out against the live route casually (trial window v2,
   §48).** Since 2026-09-02 the Flash-Next engine on `qwen3.8-27b` is vLLM with
   `max-num-seqs 8`: extra requests **queue** — the 08-27 "a second request

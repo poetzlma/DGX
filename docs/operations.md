@@ -73,24 +73,28 @@ sudo systemctl start|stop|restart|status llama-swap
 tail -f ~/llm-stack/logs/llama-swap.log
 tail -f ~/llm-stack/logs/llama-swap.err
 
-# Resident slot (route spark-code-vision) — PRODUCTION since 2026-09-07 (§50): the
-# engine is the docker container qwen38-flash-next-one-spark (vLLM nightly +
-# gitcommit90 overlays, :8000, --restart unless-stopped); llama-swap only
-# proxies to it via the hold script and cannot stop it.
-docker logs --tail 50 qwen38-flash-next-one-spark   # "Application startup complete" = ready (~85 s warm, ~4 min cold)
-curl -s http://127.0.0.1:8000/v1/models             # readiness (ids Qwen3.8-Flash-Next-NVFP4, -dense8)
-curl -s http://127.0.0.1:8000/metrics | grep -E 'num_requests_(running|waiting)|prefix_cache_(hits|queries)_total'
-tail -2 ~/llm-stack/logs/memwatch-qwen38-flash-next-one-spark.log   # host-memory watchdog: avail/free/driver per 5 s
-grep -E 'MemAvailable' /proc/meminfo                # steady ~12.7 GiB; watchdog stops the engine under 6 GiB avail / 2 GiB free
+# Resident slot (route spark-code-vision) — since 2026-12-19 (§53): the engine is
+# the docker container nemochonk (Mistral 5 Nano NVFP4, Mistral vLLM fork +
+# sojufx recipe, 127.0.0.1:8000, --restart unless-stopped); llama-swap only
+# proxies to it via bin/hold-nemochonk-nano.sh and cannot stop it.
+docker logs --tail 50 nemochonk                     # "Application startup complete" = ready (510 s on the first boot of a container)
+curl -s http://127.0.0.1:8000/v1/models             # readiness (id nemochonk, max_model_len 1048576)
+curl -s http://127.0.0.1:8000/metrics | grep -E 'num_requests_(running|waiting)'
+tail -2 ~/llm-stack/logs/memwatch-nemochonk.log     # host-memory watchdog: avail/free/driver per 5 s
+grep -E 'MemAvailable' /proc/meminfo                # steady ~30 GiB; watchdog stops the engine under 6 GiB avail / 2 GiB free
 journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 expected on this lane; rising = stop and look
-# Restart / relaunch (also what the hold script does if the container is gone):
-~/qwen38-flash-next-one-spark/stop.sh && bin/launch-qwen38-flash-nvidia.sh
-# Rebuild the image after touching the recipe clone or patches/qwen38-flash-next-one-spark/:
-(cd ~/qwen38-flash-next-one-spark && ./build.sh)    # ~2 min on cached layers
-# Same-harness quality/speed check (graded coding tasks, tool call, 64k needles, c=1/c=4):
-AB_MODEL=Qwen3.8-Flash-Next-NVFP4 AB_LABEL=prod bin/ab-flash-quality.py   # ~15 min, engine must be idle
-# The blazux trial v2 container (qwen38-flash-dgx-trial, §48) is kept STOPPED
-# as the rollback — never start it beside prod (same :8000, host OOM).
+# Restart WITHOUT losing the in-container FlashInfer JIT cache (a re-created
+# container recompiles it, ~8.5 min):
+docker restart -t 60 nemochonk
+# Stop (keeps the container): docker stop -t 60 nemochonk
+# Re-create from scratch (what the hold script does if the container is not running):
+docker stop -t 60 nemochonk; docker rm nemochonk; sudo systemctl restart llama-swap   # the preload hook runs the hold script, which runs the recipe's start.sh
+# Rebuild the image after touching the recipe clone (engine/ is reset by build.sh):
+(cd ~/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark && ./build.sh)    # 77 min cold (base-image pull); ~12 min of it the FlashInfer compile
+# NOT yet run against this lane: bin/ab-flash-quality.py (graded tasks, 64k needles, c=1/c=4).
+# Stopped rollback containers — never start one beside the resident (same :8000, host OOM):
+#   qwen38-flash-next (hibrid48, §52), qwen38-flash-next-one-spark (NVIDIA, §50),
+#   qwen38-flash-dgx-trial (blazux, §48). Their runbook lines are in git history (18cad3a).
 
 # Dormant (copy-back) engines — a container exists only while that model is loaded.
 # Names follow each launcher's --name (vllm-qwen-27b-int4-dflash, vllm-qwen-27b-fp8,
@@ -112,7 +116,18 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 ### Roll the coding default back
 
 ```sh
-# CURRENT STATE (2026-09-07, §50): the route serves production Flash-Next on
+# CURRENT STATE (2026-12-19, §53): the route serves Mistral 5 Nano (container
+# nemochonk). FIRST rollback layer = the Qwen hibrid48 lane (§52), container
+# stopped with restart=no, weights + table map on disk:
+#   1. docker stop -t 60 nemochonk          # then wait for `memwatch.sh nemochonk` to exit
+#   2. cp config/llama-swap.yaml.bak.20261219-pre-nemochonk config/llama-swap.yaml
+#      (live-watched: this IS the deploy; bin/hold-qwen38-flash-hibrid48.sh
+#      re-creates qwen38-flash-next via the recipe's run.sh, ~4 min)
+#   Client deltas back: max 8 in flight, model "Qwen3.8-Flash-Next-hibrid48-
+#   uncensored", tool parser qwen3_xml, thinking can be disabled again.
+# Behind it sit the layers described below, written 2026-09-07 — read "the
+# route serves" there as "the NVIDIA lane (§50) served":
+# STATE AS OF 2026-09-07 (§50): the route serves production Flash-Next on
 # NVIDIA's NVFP4 checkpoint (container qwen38-flash-next-one-spark). There is
 # ONE rollback layer left — the blazux/RadixArk trial v2 lane (§48), weights +
 # image on disk. Each step assumes the previous engine is STOPPED (two engines
@@ -213,13 +228,14 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 ├── config/
 │   ├── llama-swap.yaml             # ACTIVE config — LOCKED MODE (resident only; live-watched = deploy)
 │   └── llama-swap.full.bak         # full roster (resident + experiments groups) — restore to unlock
-├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-09-07)
+├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-19)
 ├── patches/
 │   ├── qwen38-flash-next-one-spark/   # PROD — our 5 GB10 fixes to the gitcommit90 recipe + the ngram_gather shim
 │   ├── qwen38-flash-dgx/              # rollback lane — MADV_RANDOM patch for the blazux recipe (§48)
 │   └── dflash2/                        # history — DFlash2 drafter patches for the deleted 27B lane (§45)
 ├── bin/
 │   ├── launch-qwen38-flash-nvidia.sh   # RESIDENT — start the prod container (:8000, KV 16 GiB, arms the watchdog)
+│   ├── hold-nemochonk-nano.sh          # RESIDENT (§53) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
 │   ├── hold-qwen38-flash-nvidia.sh     # llama-swap cmd for the route: ensure engine + watchdog, then sleep
 │   ├── ab-flash-quality.py             # same-harness A/B: graded coding tasks, tool call, 64k needles, c=1/c=4
 │   ├── smoke-qwen38.py                 # correctness smoke (template, thinking budget, tools, retrieval)

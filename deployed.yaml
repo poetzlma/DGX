@@ -8,144 +8,123 @@
 #   `not_serving:` history — dormant, dark, and retired lanes. NOTHING in that
 #                block answers a request today. Do not configure a client from it.
 #
-# Last verified against the running stack: 2026-09-07
+# Last verified against the running stack: 2026-12-19
 #   curl -s http://127.0.0.1:8080/running    # -> spark-code-vision (+ deprecated qwen3.8-27b), state ready, proxy :8000
-#   curl -s http://127.0.0.1:8000/v1/models  # -> id Qwen3.8-Flash-Next-hibrid48-uncensored (since 09-26, §52), max_model_len 262144
-#   docker ps --filter name=qwen38-flash-next-one-spark   # -> Up, restart unless-stopped
+#   curl -s http://127.0.0.1:8000/v1/models  # -> id nemochonk (since 12-19, §53), max_model_len 1048576
+#   docker ps --filter name=nemochonk   # -> Up, restart unless-stopped
 # If this file disagrees with those commands, the commands win and this file is
 # a bug. Fix it in the same session.
 
 # ═══════════════════════════════════════════════════════════════════════════
 # LIVE — the entire client contract
 # ═══════════════════════════════════════════════════════════════════════════
-# PRODUCTION since 2026-09-07 (decisions §50). ROUTE RENAMED the same day (§51):
-# `spark-code-vision` replaces `qwen3.8-27b`, which named a 27B model this route
-# stopped serving on 08-27. The old id keeps working as a mapped alias until it is
-# retired (target 2026-09-21); switch clients now. The route is served by Qwen3.8-Flash-Next (180B MoE, 6B active) — NVIDIA's official NVFP4
-# checkpoint with dense side layers in FP8 — container qwen38-flash-next-one-spark
-# :8000. Client-visible deltas vs the 09-02/09-05 trial engines: responses report
-# model "Qwen3.8-Flash-Next-NVFP4" (was qwen3.8-flash-next), max 6 in flight (was
-# 8, then 4), KV pool 554k tokens (2 full-context requests), tools parsed by
-# qwen3_xml. Thinking field, vision, context window are UNCHANGED.
+# Since 2026-12-19 (decisions §53) the route `spark-code-vision` is served by
+# Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview: 95B MoE, ~7B active) with
+# NVFP4 experts — container nemochonk, 127.0.0.1:8000. It replaced the Qwen
+# hibrid48 lane (§52), which is stopped and kept as the rollback.
+# BREAKING vs the Qwen lanes: max 4 in flight (was 8); thinking cannot be
+# switched off; reasoning_effort accepts only low|high|max (anything else is
+# HTTP 400); chat_template_kwargs is HTTP 400; responses report model
+# "nemochonk". Unchanged: route id, vision, tools, thinking in `reasoning`.
+# Cut over on a smoke test only — see `status` and §53 "Not done / caveats".
 live:
-  model_id: spark-code-vision      # put THIS id in new client configs
-                                   # (renamed 2026-09-07 from qwen3.8-27b, §51)
-  since: 2026-09-07                # production; docs/decisions.md §50, rename §51.
-                                   # (the old id dated from the 08-16 cutover §42;
-                                   # trial engines on it: llama.cpp 08-27 §47,
-                                   # blazux vLLM 09-02 §48, MiaAI 09-05 §49.)
-  status: production (docker-managed engine on the route; sole engine on the box)
+  model_id: spark-code-vision      # put THIS id in client configs
+  since: 2026-12-19                # this engine (§53). The route id itself
+                                   # dates from 2026-09-07 (§51).
+  status: serving since 2026-12-19; smoke-tested only (no graded suite, no
+          long-context, concurrency or soak test on this box yet; licence
+          question open — decisions §53)
 
   # ── The four numbers a coding harness must configure ──────────────────
-  context_window: 262144           # prompt + output. Engine max_model_len;
-                                   # KV pool = 554,044 tokens (2.11x a full
-                                   # request) — two full-context requests fit,
-                                   # not three. Measured to 64k on THIS engine
-                                   # (needles 3/3, decode 60 tok/s at depth).
-  max_output_tokens: 32768         # RECOMMENDED client cap. No separate engine
-                                   # limit — the only hard bound is
-                                   # prompt+output <= context_window. Do not set
-                                   # below ~4000: thinking is charged against
-                                   # this budget (typ. 700-4000 chars per
-                                   # coding turn here, far less than the 09-05
-                                   # engine's).
-  request_timeout_s: 1200          # cold prefill ~1780 t/s => 36 s for a fresh
-                                   # 64k prompt, ~60 s for 100k at c=1; a
-                                   # REPEATED prefix returns in 0.4 s (prefix
-                                   # cache). Concurrent cold long prompts still
-                                   # queue behind each other. Do not lower
-                                   # below 900.
-  max_concurrent_requests: 6       # vLLM --max-num-seqs 6: extra requests
-                                   # QUEUE. Aggregate 46 -> 120 tok/s at
-                                   # c=1 -> c=4 on short prompts (per-stream
-                                   # 47 -> 31-34); at c=4 the 2nd-4th streams
-                                   # see ~1 s TTFT while the first prefills.
-                                   # Keep agent fan-out <= 4.
+  context_window: 262144           # RECOMMENDED client setting, unchanged
+                                   # from the Qwen lanes. The engine's
+                                   # max_model_len is 1,048,576 and the KV
+                                   # pool holds 3,953,482 tokens (3.77x a
+                                   # full 1M request), but nothing above a
+                                   # ~1k prompt has been measured HERE (the
+                                   # recipe author tested to 60k). Raise it
+                                   # only after a long-context test.
+  max_output_tokens: 32768         # RECOMMENDED client cap. No separate
+                                   # engine limit. Thinking is charged
+                                   # against it and cannot be turned off.
+  request_timeout_s: 1200          # unchanged. Cold prefill is NOT measured
+                                   # here (recipe author: ~4,000 tok/s on a
+                                   # 24k prompt). Do not lower below 900.
+  max_concurrent_requests: 4       # vLLM --max-num-seqs 4: extra requests
+                                   # QUEUE. Aggregate throughput not
+                                   # measured here (recipe author: 165
+                                   # tok/s at c=4, at 0.80 util).
 
   # ── Capabilities ──────────────────────────────────────────────────────
-  vision: true                     # verified 2026-09-07 through the gateway:
-                                   # a 116 KB bar-chart PNG -> title, axes and
-                                   # all six bar values read exactly (3.2k
-                                   # prompt tokens). vLLM default per-prompt
-                                   # image limits; 4 GiB shm processor cache.
-  tools: true                      # verified 2026-09-07: auto tool choice,
-                                   # qwen3_xml parser (was qwen3_coder),
-                                   # finish_reason tool_calls, arguments parsed.
+  vision: true                     # verified 2026-12-19 via llama-swap: a
+                                   # 64x64 solid-colour PNG data URI named
+                                   # correctly. Nothing harder tested.
+  tools: true                      # verified 2026-12-19: auto tool choice,
+                                   # mistral parser, finish_reason
+                                   # tool_calls, arguments parsed.
   streaming: true                  # recommended
-  thinking: true                   # reasoning model, on by default; /no_think
-                                   # in the prompt or chat_template_kwargs
-                                   # enable_thinking:false disables it;
-                                   # reasoning_effort low|medium|xhigh accepted
-                                   # (recipe author's agent default: low).
+  thinking: true                   # ALWAYS ON. reasoning_effort
+                                   # low|high|max (default high); any other
+                                   # value -> HTTP 400. chat_template_kwargs
+                                   # -> HTTP 400 (so enable_thinking:false
+                                   # FAILS instead of being honoured).
 
   # ── API-shape gotcha: read this before writing a client ───────────────
-  thinking_field: reasoning        # unchanged since 09-02 (vLLM qwen3 parser,
-                                   # verified streaming + non-streaming 09-07).
-                                   # The 08-27 llama.cpp lane used
-                                   # `reasoning_content`. A client reading
-                                   # only one field silently shows empty
-                                   # responses. READ BOTH.
-                                   # (feedback_reasoning_field_name)
+  thinking_field: reasoning        # verified 2026-12-19 (vLLM mistral
+                                   # reasoning parser). Earlier lanes have
+                                   # used `reasoning_content`. A client
+                                   # reading only one field silently shows
+                                   # empty responses. READ BOTH.
 
-  sampling_defaults:               # from the model's generation_config.json,
-    temperature: 1.0               # applied by vLLM by default — same numbers
-    top_p: 0.95                    # as every lane since 08-16. Do NOT
-    top_k: 20                      # override with hosted-API generics.
+  sampling_defaults:               # Mistral's recommendation for this
+    temperature: 1.0               # model. NOT verified that the engine
+    top_p: 1.0                     # applies them when a client sends
+    min_p: 0.005                   # nothing — send them explicitly.
 
   # ── Aliases: ONE, deprecated. ─────────────────────────────────────────
-  # `qwen3.8-27b` is the route's former id (2026-08-16 → 09-07). It is mapped
-  # to the same backend at LiteLLM and on every key so existing clients keep
-  # working; it is scheduled for removal 2026-09-21 — change the client's model
-  # id to `spark-code-vision` before then. The six older legacy names
-  # (deepseek-v4-flash-0731, deepseek-v4-flash-ds4, laguna-s-2.1,
-  # nemotron-3-puzzle-75b, qwen3.6-27b, qwen3.6-35b-a3b) were retired
-  # 2026-08-17 and return an unknown-model error.
-  # NOTE the engine itself answers ONLY to `Qwen3.8-Flash-Next-NVFP4` (and the
-  # honest alias `Qwen3.8-Flash-Next-NVFP4-dense8`); llama-swap rewrites the
-  # route id via `useModelName` (vLLM 404s on unknown names). Responses carry
-  # model: "Qwen3.8-Flash-Next-NVFP4" — do not treat that as an error.
+  # `qwen3.8-27b` is the route's former id (2026-08-16 → 09-07). It is still
+  # mapped to the same backend at LiteLLM, in config/llama-swap.yaml and on
+  # every key (verified 2026-12-19: a scoped key lists both ids); its
+  # 2026-09-21 removal target passed without the removal being done.
+  # NOTE the engine itself answers ONLY to `nemochonk`; llama-swap rewrites
+  # the route id via `useModelName`. Responses carry model: "nemochonk" — do
+  # not treat that as an error.
   aliases:
-    - qwen3.8-27b   # deprecated 2026-09-07, removal target 2026-09-21
+    - qwen3.8-27b   # deprecated 2026-09-07; still mapped as of 2026-12-19
 
   # ── Serving detail (operators; clients can ignore) ────────────────────
   engine:
-    weights: nvidia/Qwen3.8-Flash-Next-NVFP4 rev fab0aecb (124 GB flat in
-             ~/models/Qwen3.8-Flash-Next-NVFP4; 180B = 125B MoE 6B-active with
-             NVFP4 experts + 51B n-gram PLE table kept FP8 and streamed from
-             NVMe by a preadv thread pool + 4B MTP head, used at K=3; dense
-             GDN/attention/lm_head cast to FP8 (Marlin W8A16) at load)
-    runtime: vLLM nightly 8a728663 (v0.28.1rc1.dev388) + gitcommit90 overlays
-             + patches/qwen38-flash-next-one-spark/, local image
-             qwen38-flash-next-one-spark:8a728663-k3, container
-             qwen38-flash-next-one-spark, docker-managed (-d --restart
-             unless-stopped, json logs 5x100m) — llama-swap only proxies to it
-             (hold script, preloaded at startup) and rewrites the model name
-    launcher: bin/launch-qwen38-flash-nvidia.sh   # (re)create the container
-              # bin/hold-qwen38-flash-nvidia.sh     — the llama-swap cmd
-              # ~/qwen38-flash-next-one-spark/       — recipe clone (+ our commits)
+    weights: sojufx/NemoChonk-Nano-95B-A7B-Preview-NVFP4 (62 G flat in
+             ~/models/NemoChonk-Nano-95B-A7B-Preview-NVFP4, fetched
+             2026-12-19, NO revision pin; Mistral 5 Nano with the routed
+             experts in NVFP4; Mistral 5 Ecosystem Open-Weight License —
+             see §53 on its Model-as-a-Service clause)
+    runtime: mistral/Mistral5-NemoChonk-Preview (vLLM fork) @16916ca +
+             sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark @e83e95a
+             patches, local image nemochonk-spark:nvfp4, container
+             nemochonk, docker-managed (-d --restart unless-stopped) —
+             llama-swap only proxies to it (hold script, preloaded at
+             startup) and rewrites the model name
+    launcher: bin/hold-nemochonk-nano.sh   # the llama-swap cmd; also
+              # (re)creates the container via the recipe's start.sh
+              # ~/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark/  — recipe clone
               # ~/qwen38-flash-next-single-spark/files/memwatch.sh — watchdog
-    port_internal: 8000
-    config: KV_GIB=16 (recipe 28) MAX_NUM_SEQS=6 K=3 DENSE_FP8=gdn,attn,lm_head
-            kernel marlin, --kv-cache-dtype bfloat16, --mamba-cache-dtype
-            bfloat16, prefix caching + disable_eagle_block_drop, PIECEWISE
-            cudagraphs, --no-async-scheduling, max-num-batched-tokens 8192,
-            reasoning-parser qwen3, tool-call-parser qwen3_xml
-    host: driver ~104 GiB + ~7 GiB container anon => ~12.7 GiB MemAvailable
-          steady; boot minimum 7 GiB; watchdog stops the container under
-          6 GiB available / 2 GiB free (5 samples)
-    measured_c1: {code_tok_s_thinking_on: 40-54 (median 45.4),
-                  prefill_tok_s: 1782 on a unique 64k prompt (TTFT 36 s),
-                  warm_ttft_s_64k: 0.41, decode_at_64k: 60.5}
-    measured_concurrency_short: {c1: 46.2, c4: 120.5}  # agg, /no_think
-    ab_vs_mia_0905: {graded: "8/8 vs 7/8", median_code: "45.4 vs 37.5",
-                     c4_agg: "120.5 vs 114.5", warm_ttft_64k: "0.41 vs 2.25 s"}
-    rollback:  # ONE layer now — the blazux lane (§48), weights + image on disk:
-      - "docker stop qwen38-flash-next-one-spark; docker update --restart
-        unless-stopped qwen38-flash-dgx-trial && docker start
-        qwen38-flash-dgx-trial; yaml cmd -> bin/hold-qwen38-flash-dgx.sh,
-        useModelName -> qwen3.8-flash-next (RadixArk NVFP4, 24-30 t/s)"
-      # Everything older (llama.cpp trial, 27B vLLM prod, ds4, EXL3) was
-      # DELETED 2026-09-07 — see not_serving below.
+    port_internal: 8000            # bound to 127.0.0.1 only
+    config: MEMORY=0.70 (recipe 0.80) SEQS=4 CONTEXT=1048576 TRUNK=nvfp4
+            FP8_HEAD=1 Q2_HEAD=1 B12X=1 MTP=1 DRAFT_VOCAB=1 GDP_FAST=1
+            TOPK=adaptive, moe-backend flashinfer_cutlass, dtype bfloat16,
+            reasoning-parser mistral, tool-call-parser mistral,
+            tokenizer-mode mistral
+    host: driver ~86 GiB => ~30 GiB MemAvailable steady; watchdog stops the
+          container under 6 GiB available / 2 GiB free (5 samples)
+    measured_c1: {code_tok_s_thinking_on: 65.3 (one 700-token run, temp 0),
+                  ttft_s_short: 0.31, first_boot_s: 510}
+    rollback:  # the Qwen hibrid48 lane (§52) — container stopped, restart=no,
+               # weights + table map on disk:
+      - "docker stop -t 60 nemochonk; restore config/llama-swap.yaml from
+        config/llama-swap.yaml.bak.20261219-pre-nemochonk (the hibrid48 hold
+        script re-creates qwen38-flash-next, ~4 min). Behind it: the NVIDIA
+        lane (§50) and the blazux lane (§48), both stopped, on disk."
 
 gateway:
   url: http://192.168.1.12:8079/v1

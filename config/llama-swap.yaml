@@ -1,9 +1,13 @@
-# PRODUCTION = spark-code-vision (was qwen3.8-27b until 2026-09-07), served since 2026-09-07 by the Qwen3.8-Flash-Next lane
-# (NVIDIA official NVFP4 checkpoint, gitcommit90 dense-FP8 recipe; decisions §50).
-# The engine is a docker-managed container (qwen38-flash-next-one-spark, :8000,
-# --restart unless-stopped) — llama-swap only proxies to it through a hold
-# script and rewrites the model name. Launcher: bin/launch-qwen38-flash-nvidia.sh.
-# Rollback (RadixArk/blazux lane, kept on disk): docs/operations.md.
+# RESIDENT on spark-code-vision since 2026-12-19 (decisions §53): Mistral 5 Nano
+# (NemoChonk-Nano-95B-A7B-Preview, NVFP4 experts) on the sojufx recipe @e83e95a,
+# Mistral vLLM fork @16916ca, MEMORY=0.70. The engine is a docker-managed
+# container (nemochonk, 127.0.0.1:8000, --restart unless-stopped) — llama-swap
+# only proxies to it through a hold script and rewrites the model name.
+# Rollback = the Qwen hibrid48 lane (§52, container qwen38-flash-next stopped,
+# restart=no): docker stop -t 60 nemochonk, then restore
+# config/llama-swap.yaml.bak.20261219-pre-nemochonk. Older layers: docs/operations.md.
+#
+# This file is LIVE-WATCHED: any write is a deployment.
 #
 # The deepseek lane below is deliberately BLOCKED, not removed: its route name
 # still exists at the gateway and a stray request must fail loudly rather than
@@ -12,36 +16,26 @@
 healthCheckTimeout: 1800
 logLevel: info
 models:
-  # ROUTE RENAMED 2026-09-07 (§51): qwen3.8-27b -> spark-code-vision. The old id
-  # named a 27B dense model this route stopped serving on 08-27 (weights deleted
-  # 09-07). The new id is model-agnostic: it is the box's coding+vision route,
-  # whatever engine holds it. Both ids answer until 2026-09-14; then the
-  # qwen3.8-27b block below is removed (LiteLLM keeps a mapped alias longer).
+  # Route id since 2026-09-07 (§51) — model-agnostic: the box's coding+vision
+  # route, whatever engine holds it. Holders: Flash-Next NVIDIA lane (§50),
+  # Flash-Next hibrid48 09-26 (§52), Mistral 5 Nano 12-19 (§53).
   spark-code-vision:
-    # PRODUCTION since 2026-09-07 (§50): NVIDIA official nvidia/Qwen3.8-Flash-Next-NVFP4
-    # @fab0aecb on the gitcommit90 recipe (~/qwen38-flash-next-one-spark + our patches in
-    # patches/qwen38-flash-next-one-spark/): dense side layers FP8 at load, MTP K=3,
-    # BF16 KV 16 GiB = 554k tokens (2.1x 262k), max-num-seqs 6, prefix caching ON,
-    # vision + tools on, thinking in `reasoning`. Same-harness A/B vs the 09-05 Mia
-    # lane: 8/8 vs 7/8 graded coding tasks, 45 vs 37.5 t/s median code, c=4 120 vs
-    # 114 agg, warm 64k TTFT 0.4 vs 2.25 s. Mia lane DELETED 09-07.
-    # Trial history on this route: llama.cpp 08-27 (§47) -> blazux vLLM 09-02 (§48)
-    # -> MiaAI 09-05 (§49) -> this (§50). Rollback = blazux lane (RadixArk weights +
-    # qwen38-flash-dgx image kept): stop this container, `docker update --restart
-    # unless-stopped qwen38-flash-dgx-trial && docker start qwen38-flash-dgx-trial`,
-    # cmd -> bin/hold-qwen38-flash-dgx.sh, useModelName -> qwen3.8-flash-next.
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-hibrid48.sh
-    useModelName: Qwen3.8-Flash-Next-hibrid48-uncensored
+    # Mistral 5 Nano: max-num-seqs 4, max-model-len 1048576, KV pool 3.95M
+    # tokens, MTP 1, vision + tools on (parser mistral), thinking always on in
+    # `reasoning`. The hold script is idempotent: container up -> re-arm the
+    # watchdog and park; container missing -> recipe start.sh at MEMORY=0.70.
+    cmd: /home/max/llm-stack/bin/hold-nemochonk-nano.sh
+    useModelName: nemochonk
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
   qwen3.8-27b:
-    # DEPRECATED alias of spark-code-vision — same engine, same container. Kept
-    # for direct :8079/:8080 clients until 2026-09-14 (the public gateway maps
-    # the old name at LiteLLM and does not need this block). The hold script is
-    # idempotent, so two resident members pointing at one container are fine.
-    cmd: /home/max/llm-stack/bin/hold-qwen38-flash-hibrid48.sh
-    useModelName: Qwen3.8-Flash-Next-hibrid48-uncensored
+    # DEPRECATED alias of spark-code-vision — same engine, same container. Its
+    # 2026-09-21 removal target passed; it is still mapped at LiteLLM and on the
+    # keys (checked 2026-12-19), so it stays until those are cleaned up. The hold
+    # script is idempotent, so two resident members on one container are fine.
+    cmd: /home/max/llm-stack/bin/hold-nemochonk-nano.sh
+    useModelName: nemochonk
     proxy: http://127.0.0.1:8000
     checkEndpoint: /v1/models
     ttl: 0
@@ -59,7 +53,7 @@ groups:
     persistent: true
     members:
     - spark-code-vision
-    - qwen3.8-27b   # deprecated alias, remove after 2026-09-14
+    - qwen3.8-27b   # deprecated alias, see above
 
 hooks:
   on_startup:
