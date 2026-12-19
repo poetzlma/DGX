@@ -1281,10 +1281,10 @@ read correctly, streaming, thinking in **`reasoning`**.
   Mistral before any use if the licensee "operates a Model as a Service
   business", defined as giving third parties inference access (e.g. via API)
   with meaningful control over the inputs; section 3 exempts only temporary
-  internal evaluation that does not expose the model to third parties. This
-  route sells API access to third-party keys. Whether that is covered is the
-  operator's question to settle with Mistral — it was **not** settled before
-  the cutover.
+  internal evaluation that does not expose the model to third parties.
+  Operator's statement (2026-12-19): the route is used by the operator alone
+  and nothing is sold, so no third party gets access and the clause is not
+  triggered. Re-read the licence before ever handing a key to anyone else.
 - `bin/ab-flash-quality.py` graded suite not run; no long-context (the
   recipe author tested to 60k, nothing above ~1k here), no concurrency and no
   soak test. The recipe's own numbers (70.8 tok/s c=1, 164.7 at c=4,

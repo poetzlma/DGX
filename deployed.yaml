@@ -32,8 +32,8 @@ live:
   since: 2026-12-19                # this engine (§53). The route id itself
                                    # dates from 2026-09-07 (§51).
   status: serving since 2026-12-19; smoke-tested only (no graded suite, no
-          long-context, concurrency or soak test on this box yet; licence
-          question open — decisions §53)
+          long-context, concurrency or soak test on this box yet —
+          decisions §53)
 
   # ── The four numbers a coding harness must configure ──────────────────
   context_window: 262144           # RECOMMENDED client setting, unchanged
