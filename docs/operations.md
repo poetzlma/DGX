@@ -73,28 +73,32 @@ sudo systemctl start|stop|restart|status llama-swap
 tail -f ~/llm-stack/logs/llama-swap.log
 tail -f ~/llm-stack/logs/llama-swap.err
 
-# Resident slot (route spark-code-vision) — since 2026-12-19 (§53): the engine is
-# the docker container nemochonk (Mistral 5 Nano NVFP4, Mistral vLLM fork +
-# sojufx recipe, 127.0.0.1:8000, --restart unless-stopped); llama-swap only
-# proxies to it via bin/hold-nemochonk-nano.sh and cannot stop it.
-docker logs --tail 50 nemochonk                     # "Application startup complete" = ready (510 s on the first boot of a container)
-curl -s http://127.0.0.1:8000/v1/models             # readiness (id nemochonk, max_model_len 1048576)
-curl -s http://127.0.0.1:8000/metrics | grep -E 'num_requests_(running|waiting)'
-tail -2 ~/llm-stack/logs/memwatch-nemochonk.log     # host-memory watchdog: avail/free/driver per 5 s
-grep -E 'MemAvailable' /proc/meminfo                # steady ~30 GiB; watchdog stops the engine under 6 GiB avail / 2 GiB free
-journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 expected on this lane; rising = stop and look
-# Restart WITHOUT losing the in-container FlashInfer JIT cache (a re-created
-# container recompiles it, ~8.5 min):
-docker restart -t 60 nemochonk
-# Stop (keeps the container): docker stop -t 60 nemochonk
-# Re-create from scratch (what the hold script does if the container is not running):
-docker stop -t 60 nemochonk; docker rm nemochonk; sudo systemctl restart llama-swap   # the preload hook runs the hold script, which runs the recipe's start.sh
-# Rebuild the image after touching the recipe clone (engine/ is reset by build.sh):
-(cd ~/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark && ./build.sh)    # 77 min cold (base-image pull); ~12 min of it the FlashInfer compile
-# NOT yet run against this lane: bin/ab-flash-quality.py (graded tasks, 64k needles, c=1/c=4).
-# Stopped rollback containers — never start one beside the resident (same :8000, host OOM):
-#   qwen38-flash-next (hibrid48, §52), qwen38-flash-next-one-spark (NVIDIA, §50),
-#   qwen38-flash-dgx-trial (blazux, §48). Their runbook lines are in git history (18cad3a).
+# Resident slot (route spark-code-vision) — since 2026-12-21 (§54): the engine is
+# a bare process, spark.cu v6 (~/spark.cu-v6/build/spark-cu, Mistral 5 Nano,
+# 127.0.0.1:8001, no auth). bin/sparkcu-nano-supervisor.sh starts it, restarts it
+# after an exit and kills it under 6 GiB MemAvailable; llama-swap only proxies to
+# it via bin/hold-sparkcu-nano.sh and cannot stop it.
+tail -f ~/llm-stack/logs/sparkcu-nano.log           # engine + supervisor log
+curl -s http://127.0.0.1:8001/health                # {"status":"ok","ready":true,...}
+curl -s http://127.0.0.1:8001/v1/models             # id nemochonk, max_model_len 262144
+grep '\[prefill\]' ~/llm-stack/logs/sparkcu-nano.log | tail   # per request: T, cached, img, shared_with_prev, ms
+grep -c 'PREFILL FAILED' ~/llm-stack/logs/sparkcu-nano.log     # each one = a client got an empty 200
+grep -E 'MemAvailable' /proc/meminfo                # steady ~45 GiB
+journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 expected; rising = stop and look
+# Restart the engine (route answers again after ~45 s; the supervisor does the start):
+pkill -TERM -f 'spark.cu-v6/build/spark-cu'
+# Stop it for good (supervisor first, or it comes straight back):
+pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'
+# Start again: the hold script does it on the next llama-swap (re)start, or by hand:
+(setsid nohup ~/llm-stack/bin/sparkcu-nano-supervisor.sh >/dev/null 2>&1 < /dev/null &)
+# Rebuild (100 s). The tree must carry patches/sparkcu-v6-37a7432-local.patch.
+# Build into a side directory and swap the file — a crash during `make` would
+# otherwise make the supervisor start a half-linked binary:
+(cd ~/spark.cu-v6 && make -j BUILD_DIR=build-dev spark-cu && cp -p build-dev/spark-cu build/spark-cu.new && mv build/spark-cu.new build/spark-cu)
+# Same-harness check against the lane (loads the live engine; ~4 min):
+AB_BASE=http://127.0.0.1:8001 AB_MODEL=nemochonk AB_LABEL=check AB_EFFORT=high AB_EFFORT_OFF=low python3 bin/ab-flash-quality.py
+# Stopped rollback container — never start it beside the engine (host OOM):
+#   nemochonk (vLLM lane, §53). Its runbook lines are in git history (991e86b).
 
 # Dormant (copy-back) engines — a container exists only while that model is loaded.
 # Names follow each launcher's --name (vllm-qwen-27b-int4-dflash, vllm-qwen-27b-fp8,
@@ -116,15 +120,17 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 ### Roll the coding default back
 
 ```sh
-# CURRENT STATE (2026-12-19, §53): the route serves Mistral 5 Nano (container
-# nemochonk). FIRST rollback layer = the Qwen hibrid48 lane (§52), container
-# stopped with restart=no, weights + table map on disk:
-#   1. docker stop -t 60 nemochonk          # then wait for `memwatch.sh nemochonk` to exit
-#   2. cp config/llama-swap.yaml.bak.20261219-pre-nemochonk config/llama-swap.yaml
-#      (live-watched: this IS the deploy; bin/hold-qwen38-flash-hibrid48.sh
-#      re-creates qwen38-flash-next via the recipe's run.sh, ~4 min)
-#   Client deltas back: max 8 in flight, model "Qwen3.8-Flash-Next-hibrid48-
-#   uncensored", tool parser qwen3_xml, thinking can be disabled again.
+# CURRENT STATE (2026-12-21, §54): the route serves Mistral 5 Nano on spark.cu v6
+# (bare process, 127.0.0.1:8001). ONLY rollback layer = the vLLM lane (§53),
+# container nemochonk, stopped, weights on disk:
+#   1. pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'
+#      then wait until MemAvailable is back above 100 GiB
+#   2. cp config/llama-swap.yaml.bak.20261221-pre-sparkcu config/llama-swap.yaml
+#      (live-watched: this IS the deploy; bin/hold-nemochonk-nano.sh starts the
+#      container and re-arms memwatch.sh; minutes, not seconds)
+#   Client deltas back: thinking always on, reasoning_effort only low|high|max
+#   (else 400), chat_template_kwargs 400, thinking only in `reasoning`.
+# The Qwen lanes named below were all DELETED on 2026-12-20; the text is history.
 # Behind it sit the layers described below, written 2026-09-07 — read "the
 # route serves" there as "the NVIDIA lane (§50) served":
 # STATE AS OF 2026-09-07 (§50): the route serves production Flash-Next on
@@ -230,12 +236,15 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 │   └── llama-swap.full.bak         # full roster (resident + experiments groups) — restore to unlock
 ├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-19)
 ├── patches/
+│   ├── sparkcu-v6-37a7432-local.patch # PROD (§54) — WebP, image-token cap, image-aware prefix cache, usage, logging
 │   ├── qwen38-flash-next-one-spark/   # PROD — our 5 GB10 fixes to the gitcommit90 recipe + the ngram_gather shim
 │   ├── qwen38-flash-dgx/              # rollback lane — MADV_RANDOM patch for the blazux recipe (§48)
 │   └── dflash2/                        # history — DFlash2 drafter patches for the deleted 27B lane (§45)
 ├── bin/
 │   ├── launch-qwen38-flash-nvidia.sh   # RESIDENT — start the prod container (:8000, KV 16 GiB, arms the watchdog)
-│   ├── hold-nemochonk-nano.sh          # RESIDENT (§53) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
+│   ├── hold-sparkcu-nano.sh            # RESIDENT (§54) — llama-swap cmd: ensure the spark.cu supervisor, then sleep
+│   ├── sparkcu-nano-supervisor.sh      # RESIDENT (§54) — keeps the spark.cu engine alive on :8001, host-memory watchdog
+│   ├── hold-nemochonk-nano.sh          # ROLLBACK (§53) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
 │   ├── hold-qwen38-flash-nvidia.sh     # llama-swap cmd for the route: ensure engine + watchdog, then sleep
 │   ├── ab-flash-quality.py             # same-harness A/B: graded coding tasks, tool call, 64k needles, c=1/c=4
 │   ├── smoke-qwen38.py                 # correctness smoke (template, thinking budget, tools, retrieval)

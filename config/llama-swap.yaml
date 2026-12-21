@@ -1,11 +1,11 @@
-# RESIDENT on spark-code-vision since 2026-12-19 (decisions §53): Mistral 5 Nano
-# (NemoChonk-Nano-95B-A7B-Preview, NVFP4 experts) on the sojufx recipe @e83e95a,
-# Mistral vLLM fork @16916ca, MEMORY=0.70. The engine is a docker-managed
-# container (nemochonk, 127.0.0.1:8000, --restart unless-stopped) — llama-swap
-# only proxies to it through a hold script and rewrites the model name.
-# Rollback = the Qwen hibrid48 lane (§52, container qwen38-flash-next stopped,
-# restart=no): docker stop -t 60 nemochonk, then restore
-# config/llama-swap.yaml.bak.20261219-pre-nemochonk. Older layers: docs/operations.md.
+# RESIDENT on spark-code-vision since 2026-12-21: Mistral 5 Nano (stock
+# mistralai/NemoChonk-Nano-95B-A7B-Preview) on spark.cu v6 @37a7432 + local WebP
+# patch (~/spark.cu-v6), profile v6-lossless, 127.0.0.1:8001. The engine is kept
+# alive by bin/sparkcu-nano-supervisor.sh (detached, started by the hold script)
+# -- llama-swap only proxies to it and rewrites the model name.
+# Rollback = the vLLM lane (decisions §53, container nemochonk, stopped): stop the
+# supervisor + engine (commands in the supervisor header), wait for memory to
+# free, restore config/llama-swap.yaml.bak.20261221-pre-sparkcu.
 #
 # This file is LIVE-WATCHED: any write is a deployment.
 #
@@ -18,15 +18,15 @@ logLevel: info
 models:
   # Route id since 2026-09-07 (§51) — model-agnostic: the box's coding+vision
   # route, whatever engine holds it. Holders: Flash-Next NVIDIA lane (§50),
-  # Flash-Next hibrid48 09-26 (§52), Mistral 5 Nano 12-19 (§53).
+  # Flash-Next hibrid48 09-26 (§52), Mistral 5 Nano vLLM 12-19 (§53),
+  # Mistral 5 Nano spark.cu v6 12-21.
   spark-code-vision:
-    # Mistral 5 Nano: max-num-seqs 4, max-model-len 1048576, KV pool 3.95M
-    # tokens, MTP 1, vision + tools on (parser mistral), thinking always on in
-    # `reasoning`. The hold script is idempotent: container up -> re-arm the
-    # watchdog and park; container missing -> recipe start.sh at MEMORY=0.70.
-    cmd: /home/max/llm-stack/bin/hold-nemochonk-nano.sh
+    # Mistral 5 Nano on spark.cu v6-lossless: max-batch 4, max-seq 262144, KV
+    # pool 1M tokens, MTP 3, vision + tools on. The hold script is idempotent:
+    # supervisor running -> park; not running -> start it (engine load ~35 s).
+    cmd: /home/max/llm-stack/bin/hold-sparkcu-nano.sh
     useModelName: nemochonk
-    proxy: http://127.0.0.1:8000
+    proxy: http://127.0.0.1:8001
     checkEndpoint: /v1/models
     ttl: 0
   qwen3.8-27b:
@@ -34,9 +34,9 @@ models:
     # 2026-09-21 removal target passed; it is still mapped at LiteLLM and on the
     # keys (checked 2026-12-19), so it stays until those are cleaned up. The hold
     # script is idempotent, so two resident members on one container are fine.
-    cmd: /home/max/llm-stack/bin/hold-nemochonk-nano.sh
+    cmd: /home/max/llm-stack/bin/hold-sparkcu-nano.sh
     useModelName: nemochonk
-    proxy: http://127.0.0.1:8000
+    proxy: http://127.0.0.1:8001
     checkEndpoint: /v1/models
     ttl: 0
   deepseek-v4-flash-0731:

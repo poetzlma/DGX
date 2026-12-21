@@ -1,0 +1,436 @@
+diff --git a/Makefile b/Makefile
+index a8fb7e0..a397dad 100644
+--- a/Makefile
++++ b/Makefile
+@@ -78,7 +78,7 @@ $(BUILD_DIR)/bench_mxfp4_fp8_exact: $(TEST_DIR)/bench_mxfp4_fp8.cu $(KERNEL_HDRS
+ 	$(NVCC) $(NVCC_EXACT) $< -o $@
+ 
+ $(BUILD_DIR)/spark-cu: $(SRC_DIR)/main.cpp $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(CORE_SRCS) $(HOST_SRCS) $(SRC_DIR)/model.hpp $(SRC_DIR)/tekken.hpp $(SRC_DIR)/http_server.hpp $(CORE_HDRS) $(KERNEL_HDRS) | $(BUILD_DIR)
+-	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(SRC_DIR)/main.cpp $(CORE_SRCS) $(HOST_SRCS) -lcublas -lcublasLt -o $@
++	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(SRC_DIR)/main.cpp $(CORE_SRCS) $(HOST_SRCS) -lcublas -lcublasLt -l:libwebp.so.7 -o $@
+ 
+ $(BUILD_DIR)/bench_prefill_v2: $(TEST_DIR)/bench_prefill_v2.cu $(KERNEL_HDRS) | $(BUILD_DIR)
+ 	$(NVCC) $(NVCCFLAGS) $< -lcublas -lcublasLt -o $@
+diff --git a/src/image_decode.hpp b/src/image_decode.hpp
+index ddbf78d..433f303 100644
+--- a/src/image_decode.hpp
++++ b/src/image_decode.hpp
+@@ -8029,6 +8029,11 @@ inline bool parse_data_uri(std::string_view uri, std::vector<uint8_t>& raw_bytes
+     return decode_base64(uri, raw_bytes, err);
+ }
+ 
++// LOCAL PATCH 2026-12-21: libwebp simple-decode API (no dev headers on this box).
++extern "C" {
++uint8_t* WebPDecodeRGBA(const uint8_t* data, size_t data_size, int* width, int* height);
++void WebPFree(void* ptr);
++}
+ // -----------------------------------------------------------------------------
+ // Decode PNG / JPEG / BMP / GIF bytes to RGB (alpha composited over white)
+ // -----------------------------------------------------------------------------
+@@ -8048,13 +8053,21 @@ inline bool decode_image_rgb(const uint8_t* raw_bytes, size_t nbytes,
+         reinterpret_cast<const stbi_uc*>(raw_bytes),
+         static_cast<int>(nbytes),
+         &w, &h, &comp, 4);
++    // LOCAL PATCH 2026-12-21 (llm-stack): stb_image has no WebP decoder and real clients send
++    // data:image/webp. Fall back to the system libwebp (linked as -l:libwebp.so.7).
++    bool from_webp = false;
++    if (!rgba && nbytes >= 12 && std::memcmp(raw_bytes, "RIFF", 4) == 0 && std::memcmp(raw_bytes + 8, "WEBP", 4) == 0) {
++        rgba = WebPDecodeRGBA(raw_bytes, nbytes, &w, &h);
++        from_webp = rgba != nullptr;
++    }
++    auto free_rgba = [&]() { if (from_webp) WebPFree(rgba); else stbi_image_free(rgba); };
+     if (!rgba) {
+         const char* reason = stbi_failure_reason();
+         if (err) *err = std::string("decode_image_rgb: stb_image failed: ") + (reason ? reason : "unknown error");
+         return false;
+     }
+     if (w <= 0 || h <= 0) {
+-        stbi_image_free(rgba);
++        free_rgba();
+         if (err) *err = "decode_image_rgb: invalid image dimensions";
+         return false;
+     }
+@@ -8087,7 +8100,7 @@ inline bool decode_image_rgb(const uint8_t* raw_bytes, size_t nbytes,
+         }
+     }
+ 
+-    stbi_image_free(rgba);
++    free_rgba();
+     return true;
+ }
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 9ab0b85..f7772c9 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -18,7 +18,9 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <deque>
+ #include <fstream>
++#include <memory>
+ #include <numeric>
+ #include <random>
+ #include <sstream>
+@@ -910,8 +912,9 @@ public:
+                                       : (static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()) ^ (slot_id * 0x517cc1b727220a95ULL)));
+ 
+             std::vector<int32_t> eff_ids = prompt_ids;
+-            std::vector<chonk::EncodedImage> encoded_imgs;
++            std::vector<std::shared_ptr<chonk::EncodedImage>> encoded_imgs;
+             std::vector<int32_t> img_positions;
++            std::vector<int32_t> key_ids;   // LOCAL PATCH: prefix-cache keys, only filled when images are present
+             __nv_bfloat16* d_img_concat = nullptr;
+             int total_img_tokens = 0;
+             const int D = eng_.config().dim;
+@@ -920,22 +923,52 @@ public:
+                 if (!vision_ || !vision_->is_loaded()) {
+                     res.ok = false; res.error = "Vision encoder not loaded (remove --no-vision)"; return res;
+                 }
++                // LOCAL PATCH 2026-12-21 (llm-stack): image-aware prefix cache.
++                //  - encoded images are kept in a small LRU keyed by a content hash (re-sent every turn);
++                //  - key_ids = eff_ids with every [IMG] position replaced by a negative id derived from
++                //    (image hash, ordinal), so prefix snapshots can never match a different image.
+                 encoded_imgs.reserve(images.size());
++                std::vector<uint64_t> img_hashes;
++                img_hashes.reserve(images.size());
+                 for (const auto& img : images) {
+-                    chonk::EncodedImage enc;
+-                    std::string verr;
+-                    bool ok = false;
+-                    if (!img.data_base64.empty()) {
+-                        std::string fake_uri = "data:" + (img.media_type.empty() ? std::string("image/png") : img.media_type) + ";base64," + img.data_base64;
+-                        ok = vision_->encode_data_uri(fake_uri, enc, eng_.stream(), &verr);
+-                    } else if (!img.url.empty()) {
+-                        ok = vision_->encode_data_uri(img.url, enc, eng_.stream(), &verr);
++                    const std::string& payload = !img.data_base64.empty() ? img.data_base64 : img.url;
++                    uint64_t h = 1469598103934665603ULL;
++                    for (unsigned char c : payload) { h ^= c; h *= 1099511628211ULL; }
++                    std::shared_ptr<chonk::EncodedImage> encp;
++                    for (auto it = img_cache_.begin(); it != img_cache_.end(); ++it) {
++                        if (it->hash == h && it->len == payload.size()) {
++                            ImgCacheEntry e = *it;
++                            img_cache_.erase(it);
++                            img_cache_.push_back(e);
++                            encp = e.enc;
++                            break;
++                        }
+                     }
+-                    if (!ok) {
+-                        res.ok = false; res.error = "Vision encode failed: " + verr; return res;
++                    if (!encp) {
++                        encp = std::make_shared<chonk::EncodedImage>();
++                        std::string verr;
++                        bool ok = false;
++                        if (!img.data_base64.empty()) {
++                            std::string fake_uri = "data:" + (img.media_type.empty() ? std::string("image/png") : img.media_type) + ";base64," + img.data_base64;
++                            ok = vision_->encode_data_uri(fake_uri, *encp, eng_.stream(), &verr);
++                        } else if (!img.url.empty()) {
++                            ok = vision_->encode_data_uri(img.url, *encp, eng_.stream(), &verr);
++                        }
++                        if (!ok) {
++                            res.ok = false; res.error = "Vision encode failed: " + verr; return res;
++                        }
++                        cudaStreamSynchronize(eng_.stream());
++                        img_cache_.push_back(ImgCacheEntry{h, payload.size(), encp});
++                        long cached_tok = 0;
++                        for (const auto& e : img_cache_) cached_tok += e.enc->n_tokens;
++                        while (img_cache_.size() > 1 && (img_cache_.size() > 96 || cached_tok > 200000)) {
++                            cached_tok -= img_cache_.front().enc->n_tokens;
++                            img_cache_.pop_front();
++                        }
+                     }
+-                    total_img_tokens += enc.n_tokens;
+-                    encoded_imgs.push_back(std::move(enc));
++                    total_img_tokens += encp->n_tokens;
++                    encoded_imgs.push_back(std::move(encp));
++                    img_hashes.push_back(h);
+                 }
+ 
+                 // Expand each [IMG]..[IMG_END] span in eff_ids using exact EncodedImage::placeholder_tokens!
+@@ -943,6 +976,7 @@ public:
+                 const int32_t img_end = tok_.special().img_end;
+                 std::vector<int32_t> expanded;
+                 expanded.reserve(eff_ids.size() + static_cast<size_t>(total_img_tokens) + 64);
++                key_ids.reserve(eff_ids.size() + static_cast<size_t>(total_img_tokens) + 64);
+                 size_t img_idx = 0;
+                 for (size_t i = 0; i < eff_ids.size(); ++i) {
+                     if (eff_ids[i] == img_tok && img_idx < encoded_imgs.size()) {
+@@ -951,25 +985,37 @@ public:
+                             ++i;
+                             if (eff_ids[i] == img_end) break;
+                         }
+-                        for (int32_t pt : encoded_imgs[img_idx].placeholder_tokens) {
+-                            if (pt == img_tok) img_positions.push_back(static_cast<int32_t>(expanded.size()));
++                        uint64_t ord = 0;
++                        for (int32_t pt : encoded_imgs[img_idx]->placeholder_tokens) {
++                            if (pt == img_tok) {
++                                img_positions.push_back(static_cast<int32_t>(expanded.size()));
++                                uint64_t x = img_hashes[img_idx] ^ (0x9E3779B97F4A7C15ULL * (++ord));
++                                x ^= x >> 29; x *= 0xBF58476D1CE4E5B9ULL; x ^= x >> 32;
++                                key_ids.push_back(-1 - static_cast<int32_t>(x & 0x3FFFFFFFULL));
++                            } else {
++                                key_ids.push_back(pt);
++                            }
+                             expanded.push_back(pt);
+                         }
+                         ++img_idx;
+                     } else {
+                         expanded.push_back(eff_ids[i]);
++                        key_ids.push_back(eff_ids[i]);
+                     }
+                 }
++                if (static_cast<int>(img_positions.size()) != total_img_tokens) {
++                    res.ok = false; res.error = "Image placeholder count does not match the images sent"; return res;
++                }
+                 eff_ids = std::move(expanded);
+                 if (total_img_tokens > 0) {
+                     cudaMalloc(&d_img_concat, static_cast<size_t>(total_img_tokens) * D * sizeof(__nv_bfloat16));
+                     size_t off_tok = 0;
+                     for (const auto& enc : encoded_imgs) {
+                         cudaMemcpyAsync(
+-                            d_img_concat + off_tok * D, enc.d_embeds,
+-                            static_cast<size_t>(enc.n_tokens) * D * sizeof(__nv_bfloat16),
++                            d_img_concat + off_tok * D, enc->d_embeds,
++                            static_cast<size_t>(enc->n_tokens) * D * sizeof(__nv_bfloat16),
+                             cudaMemcpyDeviceToDevice, eng_.stream());
+-                        off_tok += static_cast<size_t>(enc.n_tokens);
++                        off_tok += static_cast<size_t>(enc->n_tokens);
+                     }
+                 }
+             }
+@@ -982,22 +1028,32 @@ public:
+ 
+             int cached_prefix = 0;
+             bool mtp_cache_valid = false;
+-            if (images.empty() && eng_.options().enable_prefix_cache) {
+-                cached_prefix = eng_.try_restore_prefix_snapshot_for_slot(slot_id, eff_ids, &mtp_cache_valid);
++            const bool have_img = !images.empty();
++            if (eng_.options().enable_prefix_cache) {   // LOCAL PATCH: also with images, matched on key_ids
++                cached_prefix = eng_.try_restore_prefix_snapshot_for_slot(slot_id, have_img ? key_ids : eff_ids, &mtp_cache_valid);
+             }
+             if (cached_prefix == 0) {
+                 eng_.reset_slot(slot_id);
+             }
+             const int T_rem = T_full - cached_prefix;
++            // LOCAL PATCH: only the image tokens after the restored prefix are injected, re-based to it.
++            int n_img_before = 0;
++            while (n_img_before < static_cast<int>(img_positions.size()) && img_positions[n_img_before] < cached_prefix) ++n_img_before;
++            std::vector<int32_t> rel_pos;
++            rel_pos.reserve(img_positions.size() - static_cast<size_t>(n_img_before));
++            for (size_t i = static_cast<size_t>(n_img_before); i < img_positions.size(); ++i) rel_pos.push_back(img_positions[i] - cached_prefix);
++            const int n_img_rem = static_cast<int>(rel_pos.size());
+             eng_.prefill_slot(
+                 slot_id,
+                 eff_ids.data() + cached_prefix,
+                 T_rem,
+-                d_img_concat,
+-                img_positions.empty() ? nullptr : img_positions.data(),
+-                total_img_tokens,
++                (n_img_rem > 0 && d_img_concat) ? d_img_concat + static_cast<size_t>(n_img_before) * D : nullptr,
++                n_img_rem > 0 ? rel_pos.data() : nullptr,
++                n_img_rem,
+                 true,
+-                cached_prefix);
++                cached_prefix,
++                have_img ? key_ids.data() : eff_ids.data());   // keys from position 0
++            cudaStreamSynchronize(eng_.stream());
+             if (d_img_concat) cudaFree(d_img_concat);
+ 
+             // Sample first token from prefill logits
+@@ -1058,10 +1114,22 @@ public:
+             }
+             ss.active = true;
+             ss.had_images = !images.empty();
++            ss.key_prefix = std::move(key_ids);   // empty without images
+ 
+             auto t1 = std::chrono::steady_clock::now();
+             res.first_token = first_tok;
+             res.cached_prefix_tokens = cached_prefix;
++            res.prompt_tokens = T_full;
++            {   // LOCAL PATCH 2026-12-21: one log line per request (prefix-cache visibility)
++                const std::vector<int32_t>& cur = ss.had_images ? ss.key_prefix : ss.processed_tokens;
++                size_t lcp = 0;
++                const size_t lim = std::min(cur.size(), last_prompt_keys_.size());
++                while (lcp < lim && cur[lcp] == last_prompt_keys_[lcp]) ++lcp;
++                std::fprintf(stderr, "[prefill] slot=%d T=%d cached=%d img=%zu img_tok=%d shared_with_prev=%zu ms=%.0f\n",
++                             slot_id, T_full, cached_prefix, images.size(), total_img_tokens, lcp,
++                             std::chrono::duration<double, std::milli>(t1 - t0).count());
++                last_prompt_keys_.assign(cur.begin(), cur.begin() + std::min<size_t>(cur.size(), static_cast<size_t>(T_full)));
++            }
+             res.prefill_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+             res.ok = true;
+         } catch (const std::exception& e) {
+@@ -1677,10 +1745,18 @@ public:
+             if (slots_[s].active) ++active_slots;
+         }
+         auto& ss = slots_[slot_id];
+-        if (active_slots <= 1 && ss.active && !ss.had_images &&
++        if (active_slots <= 1 && ss.active &&
+             eng_.options().enable_prefix_cache && ss.processed_tokens.size() >= 64) {
+-            eng_.save_prefix_snapshot_from_slot(slot_id, ss.processed_tokens, eng_.slot_last_hidden(slot_id), false);
++            if (!ss.had_images) {
++                eng_.save_prefix_snapshot_from_slot(slot_id, ss.processed_tokens, eng_.slot_last_hidden(slot_id), false);
++            } else if (!ss.key_prefix.empty() && ss.key_prefix.size() <= ss.processed_tokens.size()) {
++                // LOCAL PATCH 2026-12-21: snapshot under the image-aware keys
++                std::vector<int32_t> keyed = ss.processed_tokens;
++                std::copy(ss.key_prefix.begin(), ss.key_prefix.end(), keyed.begin());
++                eng_.save_prefix_snapshot_from_slot(slot_id, keyed, eng_.slot_last_hidden(slot_id), false);
++            }
+         }
++        ss.key_prefix.clear();
+         ss.active = false;
+         ss.processed_tokens.clear();
+         ss.sam.reset();
+@@ -1688,10 +1764,14 @@ public:
+     }
+ 
+ private:
++    struct ImgCacheEntry { uint64_t hash; size_t len; std::shared_ptr<chonk::EncodedImage> enc; };
++    std::vector<int32_t> last_prompt_keys_;  // LOCAL PATCH: previous prompt, for the [prefill] log line
++    std::deque<ImgCacheEntry> img_cache_;   // LOCAL PATCH 2026-12-21: LRU of encoded images (scheduler thread only)
+     struct SlotRunState {
+         bool active = false;
+         bool use_mtp = false;
+         bool had_images = false;
++        std::vector<int32_t> key_prefix;   // LOCAL PATCH: prefix-cache keys of the prompt when it had images
+         bool allow_shortlist = true;
+         int mtp_pos = 0;
+         int n_sync = 0;
+diff --git a/src/model.cu b/src/model.cu
+index c4fda1d..f470844 100644
+--- a/src/model.cu
++++ b/src/model.cu
+@@ -1981,7 +1981,7 @@ void NemoChonkEngine::ensure_scratch(int T) {
+     alloc_t(d_batch_target_toks_, 16);
+     alloc_t(d_batch_bias_tok_, kMaxBatchSlots);
+     alloc_t(d_batch_bias_val_, kMaxBatchSlots);
+-    alloc_t(d_img_positions_, 8192);
++    alloc_t(d_img_positions_, 65536);  // LOCAL PATCH 2026-12-21: was 8192; multi-screenshot conversations exceed it
+     alloc_t(d_batch_sync_h_in_, 16ULL * D);
+     alloc_t(d_moe_pf_offsets_, 513);
+     alloc_t(d_moe_pf_toks_, B * 10);
+@@ -3870,7 +3870,8 @@ void NemoChonkEngine::prefill_slot(
+     const int* img_positions_opt,
+     int n_img_tokens,
+     bool compute_logits,
+-    int kv_pos_start) {
++    int kv_pos_start,
++    const int32_t* snap_key_tokens) {
+ 
+     if (slot < 0 || slot >= kMaxBatchSlots) throw std::runtime_error("Invalid sequence slot");
+     if (T <= 0) return;
+@@ -3881,7 +3882,7 @@ void NemoChonkEngine::prefill_slot(
+ 
+     const bool has_vision = (img_embeds_opt != nullptr && img_positions_opt != nullptr && n_img_tokens > 0);
+     if (has_vision) {
+-        if (n_img_tokens > 8192) throw std::runtime_error("Too many vision [IMG] tokens (>8192)");
++        if (n_img_tokens > 65536) throw std::runtime_error("Too many vision [IMG] tokens (>65536)");
+         CHONK_CUDA_CHECK(cudaMemcpyAsync(
+             d_img_positions_, img_positions_opt,
+             static_cast<size_t>(n_img_tokens) * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+@@ -3892,8 +3893,23 @@ void NemoChonkEngine::prefill_slot(
+     //     taking ONLY ONE tight-tail snapshot at (T - 64) & ~63 so Warm 8K follow-ups still hit 100% in <150 ms!
+     //   - When T > eff_chunk: snapshot at natural eff_chunk boundaries for FREE (zero extra chunks) + tight tail!
+     const int eff_chunk = effective_prefill_chunk();
+-    const bool auto_snap = (opts_.enable_prefix_cache && opts_.prefix_cache_slots > 0 && kv_pos_start == 0 && !has_vision);
+-    const int snap_tail = (auto_snap && T >= 1024) ? ((T - 64) & ~63) : 0;
++    // LOCAL PATCH 2026-12-21 (llm-stack): snap_key_tokens, when given, holds the cache keys of the WHOLE
++    // sequence from position 0 (not just this call's suffix). With it, snapshots are also taken
++    //   - when the prompt has images (keys are image-aware), and
++    //   - after a partial prefix hit (kv_pos_start > 0). Upstream saved nothing in that case, so every
++    //     later turn of a conversation re-prefilled everything after the one old snapshot.
++    const bool snap_full = (snap_key_tokens != nullptr);
++    const bool auto_snap = (opts_.enable_prefix_cache && opts_.prefix_cache_slots > 0 &&
++                            (kv_pos_start == 0 ? (!has_vision || snap_full) : snap_full));
++    int snap_tail = 0;   // relative to this call
++    if (auto_snap) {
++        if (kv_pos_start == 0) {
++            if (T >= 1024) snap_tail = (T - 64) & ~63;
++        } else {
++            const int abs_tail = (kv_pos_start + T - 64) & ~63;
++            if (abs_tail - kv_pos_start >= 256) snap_tail = abs_tail - kv_pos_start;
++        }
++    }
+ 
+     const bool do_dflash_prefill = (dflash_w_.loaded && slot < 4 && kv_pos_start + T <= dflash_max_ctx_ &&
+                                     (kv_pos_start == 0 || (dflash_cache_slot_ == slot && dflash_cache_ctx_len_ == kv_pos_start)));
+@@ -3930,8 +3946,12 @@ void NemoChonkEngine::prefill_slot(
+         }
+         off += chunk;
+ 
+-        if (auto_snap && off < T && ((T > eff_chunk && off % eff_chunk == 0) || (off == snap_tail))) {
+-            std::vector<int32_t> mid_toks(tokens, tokens + off);
++        if (auto_snap && off < T && ((T > eff_chunk && off % eff_chunk == 0) || (off == snap_tail)) &&
++            ((kv_pos_start + off) % kKvPageSize == 0)) {
++            // LOCAL PATCH 2026-12-21: keys cover [0, kv_pos_start + off) when snap_full
++            std::vector<int32_t> mid_toks = snap_full
++                ? std::vector<int32_t>(snap_key_tokens, snap_key_tokens + kv_pos_start + off)
++                : std::vector<int32_t>(tokens, tokens + off);
+             save_prefix_snapshot_from_slot(
+                 slot, mid_toks, d_final_hidden_ + static_cast<size_t>(off - 1) * cfg_.dim, false);
+         }
+diff --git a/src/model.hpp b/src/model.hpp
+index c65a7ae..a05bba4 100644
+--- a/src/model.hpp
++++ b/src/model.hpp
+@@ -425,7 +425,8 @@ public:
+         const int* img_positions_opt = nullptr,
+         int n_img_tokens = 0,
+         bool compute_logits = true,
+-        int kv_pos_start = 0);
++        int kv_pos_start = 0,
++        const int32_t* snap_key_tokens = nullptr);  // LOCAL PATCH 2026-12-21: prefix-cache keys of the whole sequence from position 0
+ 
+     // Per-slot O(1) GDP rollback after MTP/Prompt-Lookup verify (slot_id in 0..15, accepted_idx in 0..8)
+     void rollback_gdp_slot(int slot_id, int accepted_idx);
+diff --git a/src/scheduler.cpp b/src/scheduler.cpp
+index dafb9db..a1601a7 100644
+--- a/src/scheduler.cpp
++++ b/src/scheduler.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "scheduler.hpp"
+ 
+ #include <algorithm>
+@@ -404,19 +405,25 @@ void ContinuousBatchScheduler::scheduler_loop() {
+                                           : static_cast<double>(std::max<int64_t>(0, t_pre1 - t_pre0)) / 1000.0;
+ 
+             const int32_t p_len = static_cast<int32_t>(next_st->req.prompt_ids.size());
+-            total_prompt_tokens_.fetch_add(static_cast<uint64_t>(p_len), std::memory_order_relaxed);
++            // LOCAL PATCH 2026-12-21: usage counts image tokens too (was: one token per image)
++            const int32_t p_len_usage = (pr.prompt_tokens > 0) ? pr.prompt_tokens : p_len;
++            total_prompt_tokens_.fetch_add(static_cast<uint64_t>(p_len_usage), std::memory_order_relaxed);
+             total_cached_prefix_tokens_.fetch_add(
+                 static_cast<uint64_t>(std::max<int32_t>(0, pr.cached_prefix_tokens)),
+                 std::memory_order_relaxed);
+ 
+             {
+                 std::lock_guard<std::mutex> lk(next_st->mu);
+-                next_st->stats.prompt_tokens = p_len;
++                next_st->stats.prompt_tokens = p_len_usage;
+                 next_st->stats.cached_prefix_tokens = std::max<int32_t>(0, pr.cached_prefix_tokens);
+                 next_st->stats.prefill_ms = prefill_ms;
+             }
+ 
+             if (!pr.ok) {
++                // LOCAL PATCH 2026-12-21 (llm-stack): the HTTP layer drops this error and answers an
++                // empty 200 -- at least leave the reason in the log.
++                std::fprintf(stderr, "[scheduler] PREFILL FAILED (client gets an empty 200): %s | prompt_tokens=%d images=%zu\n",
++                             pr.error.c_str(), p_len, next_st->req.images.size());
+                 backend_.free_slot(sid);
+                 slot_in_use_[static_cast<size_t>(sid)] = false;
+                 {
+diff --git a/src/scheduler.hpp b/src/scheduler.hpp
+index 7826cc1..2906c2d 100644
+--- a/src/scheduler.hpp
++++ b/src/scheduler.hpp
+@@ -37,6 +37,7 @@ struct SlotDescriptor {
+ struct PrefillResult {
+     int32_t first_token = -1;              // first sampled token from prefill logits
+     int32_t cached_prefix_tokens = 0;      // prefix-cache tokens reused
++    int32_t prompt_tokens = 0;             // LOCAL PATCH 2026-12-21: prompt length incl. expanded image tokens (0 = unknown)
+     double prefill_ms = 0.0;               // backend-measured prefill time (scheduler falls back to wall time if <= 0)
+     bool ok = true;
+     std::string error;

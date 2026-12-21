@@ -1306,3 +1306,131 @@ nemochonk`, wait for `memwatch.sh nemochonk` to exit, then restore
 `config/llama-swap.yaml` from the `.bak.20261219-pre-nemochonk` (live-watched
 = the route flip; the hibrid48 hold script re-creates the container via the
 recipe's `run.sh`, ~4 min, and sets its restart policy back).
+
+## §54 The route serves Mistral 5 Nano on spark.cu v6-lossless — faster single-stream, patched here for real traffic (2026-12-21)
+
+**Decision (operator's call, after an A/B).** `spark-code-vision` moved from
+the vLLM container of §53 to **spark.cu** — `andginja/spark.cu` v6 @`37a7432`,
+a single C++/CUDA binary with no Python, on the **stock**
+`mistralai/NemoChonk-Nano-95B-A7B-Preview` checkpoint, profile `v6-lossless`.
+The v4 build of the same engine had been tried the evening before and not
+deployed (cold long-prompt prefill about three times slower than vLLM); v6
+shipped overnight with a new prefill path. Operator: "if v6 is better bring
+this one live", then, when replaying real traffic turned up bugs, "switch
+it, we treat this as bugs we fix after deployment". The §53 container is
+the rollback.
+
+**A/B, same harness, one run each** (`bin/ab-flash-quality.py` with
+`AB_EFFORT=high`, first 200 GSM8K test questions; raw output in
+`logs/sparkcu-ab/` on the box, not in git):
+
+| | vLLM lane §53 (12-20) | spark.cu v4 `lossless` (12-20) | spark.cu `v6-lossless` (12-21) |
+|---|---|---|---|
+| graded suite | 8/8 | 8/8 | 8/8 |
+| GSM8K, first 200 | 193 | 193 | 196 |
+| code decode c=1, median | 73 tok/s | 83 | 90 |
+| c=4 aggregate | 156.5 tok/s | 126.5 | 131 |
+| 69k-token cold prompt, TTFT | 23.0 s | 65.4 s | 18.5 s |
+| GPU memory / MemAvailable | 86 GiB / ~29 GiB | — | 64 GiB / ~45 GiB |
+
+The other v4 profiles (12-20): `v4-zerofile` 8/8, 190, 90 tok/s, 165 at
+c=4, 15 GiB MemAvailable; `v4-crown99` 7/8; `v4-turbo` 6/8 with repetition
+loops and a refused 35k needle prompt. Not carried forward.
+
+"Lossless" is the author's label: expert weights stay in the checkpoint's
+native MXFP4, but the non-expert weights are quantised (INT4 / FP8) and the
+top 8 of 10 routed experts are used. Author's figure: KL 0.036 against the
+BF16 + MXFP4 reference.
+
+**What runs.** Binary `~/spark.cu-v6/build/spark-cu` (git worktree of
+`~/spark.cu` at `37a7432` plus the local patch below), weights 56 GiB in
+`~/models/NemoChonk-Nano-95B-A7B-Preview` (fetched with
+`bin/dl-hf-repo-parallel.sh`, sizes checked against the HF listing, no
+revision pin), `127.0.0.1:8001`. Settings that differ from the repo's
+`launch.sh` defaults: host `127.0.0.1` (default `0.0.0.0`, and the server
+has **no auth**), `max-seq 262144` (65536), `max-batch 4` (16), served name
+`nemochonk` (unchanged from §53 so clients see the same id). KV pool
+1,048,576 tokens, MTP depth 3, vision on. Loads in ~35 s.
+
+The engine is not a container, so nothing restarts it by itself:
+`bin/sparkcu-nano-supervisor.sh` is a detached loop that starts it,
+restarts it after an exit, kills it when MemAvailable stays under 6 GiB,
+and refuses to start beside the `nemochonk` container or under 90 GiB
+MemAvailable. `bin/hold-sparkcu-nano.sh` is the llama-swap `cmd` (starts the
+supervisor if it is not running, then parks). Backup of the previous
+config: `config/llama-swap.yaml.bak.20261221-pre-sparkcu`.
+
+**Local patch — `patches/sparkcu-v6-37a7432-local.patch`.** The synthetic
+A/B found none of the following; replaying 2026-12-20 requests from
+`logs/proxy/` found all of them. 535 of 831 requests that day carried an
+image somewhere in the conversation (median about 137k tokens).
+
+| Found | Effect before | Patch |
+|---|---|---|
+| No WebP decoder (stb_image only); 59 of 842 requests carried WebP | empty answer, HTTP 200, 0 completion tokens | fall back to the system `libwebp.so.7` |
+| Hard cap of 8,192 image tokens per request | same silent empty answer for multi-screenshot conversations | cap 65,536 |
+| Prefix cache skipped whenever a request has an image | every turn re-prefilled the whole prompt: 66–70 s for a 100k-token conversation with five screenshots | cache keys carry a content hash per image; encoded images kept in an LRU |
+| No snapshot saved after a partial cache hit (text too) | each later turn re-prefilled everything after one old snapshot | a tail snapshot is saved on every turn that adds 256+ tokens |
+| `usage.prompt_tokens` counted one token per image | 91,625 reported where the vLLM lane reported 100,728 | expanded count: 100,533 |
+| Prefill errors are dropped by the HTTP layer | — | reason logged as `PREFILL FAILED` (the client still gets an empty 200) |
+
+Also added: one `[prefill] T= cached= img= shared_with_prev= ms=` line per
+request in `logs/sparkcu-nano.log`; `shared_with_prev` far above `cached`
+means the cache is missing something it should hit.
+
+**Measured after the patch** (live engine, replayed real turns): the same
+100k-token image request repeated, 6 s (was 66–70 s); ten consecutive real
+turns of one image conversation, 1.2–3.7 s each once warm, with `cached`
+advancing every turn; the cold first turn of such a conversation, 25–57 s
+(image prompts prefill at roughly 1,800 tok/s against 3,700 for text).
+Same-sized different images with identical text are told apart. Three
+"remember these codes" chains gave the same answers through chained
+snapshots as from a cold start. Suite re-run on the patched binary: 7/8 —
+`json_struct` listed only the users with errors; that task flips with the
+prompt nonce (9 of 12 pass on the patched build). Not compared against the
+unpatched binary.
+
+**Client-visible changes against §53.**
+- Thinking **can be switched off** again: `reasoning_effort: none` or
+  `chat_template_kwargs: {enable_thinking: false}`. `chat_template_kwargs`
+  no longer returns 400, and unknown effort values (`medium`, `xhigh`) are
+  accepted instead of rejected.
+- Thinking arrives in **both** `reasoning` and `reasoning_content`.
+- Engine context is 262,144 (was 1,048,576); a longer chat-completions
+  prompt gets HTTP 400.
+- Engine defaults when the client sends nothing: temperature 0.7,
+  top_p 0.95, max output 4,096 tokens.
+- No `/v1/responses`. All 1,103 requests of the 30 hours before the switch
+  were `/v1/chat/completions`.
+- Unchanged: route id, `"model": "nemochonk"` in responses, max 4 in
+  flight, tools, vision.
+
+**Not done / caveats.**
+- A failed prefill (image that cannot be decoded, over-long image prompt)
+  still returns an **empty 200**, not an error.
+- `/v1/messages` returns 200 on context overflow.
+- c=4 aggregate is below the vLLM lane (131–137 vs 156.5 tok/s).
+- The client rewrites old screenshots to "[n images omitted: provider image
+  limit]" near the start of the conversation; that changes the prefix and
+  forces a cold prefill (true on any engine).
+- One-day-old release of a single-author engine, carrying five local
+  changes to its cache and vision paths. No soak test; no real traffic had
+  reached it when this was written.
+- Not vetted: the engine source beyond the parts patched here.
+- The licence note of §53 applies unchanged (same model).
+- Route downtime: 05:37 → ~06:05 for the A/B and switch, then a few minutes
+  for a side-port test and five engine restarts of ~40 s while patching.
+- The same morning the DeepSeek-V4.1 one-Spark trial was **parked**
+  (operator). Its overnight download had livelocked: after a relaunch two
+  `curl` workers wrote each file, the files overshot and were restarted 78
+  times. Partial files are in `~/models/hf/`.
+
+**Rollback to §53 (vLLM, container `nemochonk`, stopped, kept):**
+`pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'`,
+wait for memory to free, then restore `config/llama-swap.yaml` from
+`.bak.20261221-pre-sparkcu` (live-watched = the route flip;
+`bin/hold-nemochonk-nano.sh` starts the container and re-arms `memwatch.sh`).
+There is no layer behind §53: every Qwen lane was deleted on 2026-12-20.
+To go back one step only — the engine before the cache patches —
+`build/spark-cu.prev-20261221` is the binary with just the WebP, cap and
+logging changes.

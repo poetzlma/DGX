@@ -23,6 +23,10 @@ LABEL = os.environ.get("AB_LABEL", "lane")
 MAXTOK = int(os.environ.get("AB_MAX_TOKENS", "6000"))
 LONG_TOK = int(os.environ.get("AB_LONGCTX_TOKENS", "60000"))
 THINK = os.environ.get("AB_THINK", "1") == "1"
+# AB_EFFORT=high: send reasoning_effort (AB_EFFORT for thinking calls, AB_EFFORT_OFF for the
+# "thinking off" calls) instead of chat_template_kwargs. Same bodies on every lane.
+EFFORT = os.environ.get("AB_EFFORT", "")
+EFFORT_OFF = os.environ.get("AB_EFFORT_OFF", "low")
 TS = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
 OUT = f"/home/max/llm-stack/logs/ab-flash-{LABEL}-{TS}.json"
 rng = random.Random(TS)
@@ -37,6 +41,9 @@ def chat(messages, max_tokens=MAXTOK, tools=None, think=THINK, timeout=1800):
             "temperature": 0, "stream": True,
             "stream_options": {"include_usage": True},
             "chat_template_kwargs": {"enable_thinking": think}}
+    if EFFORT:  # Mistral 5 lanes: vLLM fork 400s on chat_template_kwargs, thinking can't be off
+        del body["chat_template_kwargs"]
+        body["reasoning_effort"] = EFFORT if think else EFFORT_OFF
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"

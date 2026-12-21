@@ -31,17 +31,27 @@ header in the same edit.
 
 ## Hard rules
 
-- **Know which engine is resident before applying the rules below (2026-12-19,
-  §53).** Today it is **Mistral 5 Nano** in the docker container `nemochonk`
-  (127.0.0.1:8000, `max-num-seqs 4`, `--gpu-memory-utilization 0.70`, ~86 GiB
-  of driver memory, ~30 GiB MemAvailable), held by
-  `bin/hold-nemochonk-nano.sh`. The Flash-Next numbers further down (c=8
-  queueing, the 0.80 trial lane, 262 144 as the engine maximum) describe the
-  **stopped** Qwen lanes; the memory and no-second-engine rules apply
-  unchanged. Stop the resident with `docker stop -t 60 nemochonk` — do not
-  `docker rm` it casually: a re-created container recompiles a kernel on its
-  first boot (~8.5 min). This lane has had a smoke test only; there is no
-  measured long-context or concurrency behaviour to lean on.
+- **Know which engine is resident before applying the rules below (2026-12-21,
+  §54).** Today it is **Mistral 5 Nano on spark.cu v6** — a bare process
+  (`~/spark.cu-v6/build/spark-cu`, 127.0.0.1:8001, `max-batch 4`, ~64 GiB of
+  GPU memory, ~45 GiB MemAvailable), started and restarted by
+  `bin/sparkcu-nano-supervisor.sh`, held by `bin/hold-sparkcu-nano.sh`. The
+  server has **no auth**: it must stay on 127.0.0.1. Stop it with
+  `pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'`
+  — killing only the engine makes the supervisor start it again (~45 s).
+  The binary carries `patches/sparkcu-v6-37a7432-local.patch`; a plain
+  `make` in a clean upstream checkout loses WebP support and the image
+  prefix cache. The stopped docker container `nemochonk` (vLLM, §53) is the
+  only rollback: never start it beside the engine, and do not `docker rm`
+  it (a re-created container recompiles a kernel, ~8.5 min). The Flash-Next
+  numbers further down describe **deleted** Qwen lanes; the memory and
+  no-second-engine rules apply unchanged.
+
+- **Judge an engine by replaying real requests, not only by the graded
+  suite (§54).** `logs/proxy/<date>/spark-code-vision/*.req.json` holds real
+  request bodies. On 12-21 the suite passed 8/8 while replay showed empty
+  answers for WebP images and no prefix cache for the 64% of requests that
+  carry an image.
 
 - **Do not bench or fan out against the live route casually (trial window v2,
   §48).** Since 2026-09-02 the Flash-Next engine on `qwen3.8-27b` is vLLM with

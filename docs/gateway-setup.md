@@ -29,23 +29,26 @@ legacy aliases (`deepseek-v4-flash-0731`, `deepseek-v4-flash-ds4`,
 `spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is still mapped as a deprecated alias, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
 model id; there is no alias to fall back on.
 
-**What you're talking to:** since **2026-12-19**, Mistral 5 **Nano** (95B MoE,
-~7B active), a reasoning model, served under the same `spark-code-vision`
-model id. It was put on the route after a smoke test only, so treat the
-numbers below as provisional. Rules that changed with it:
+**What you're talking to:** since **2026-12-21**, Mistral 5 **Nano** (95B MoE,
+~7B active), a reasoning model, on a different engine (spark.cu) than the two
+days before, served under the same `spark-code-vision` model id. Rules that
+changed with the engine:
 
-- concurrent requests **queue above 4** (was 8);
-- thinking is **always on** — it cannot be disabled;
-- `reasoning_effort` accepts only `low`, `high` (default) or `max`; any
-  other value (`medium`, `xhigh`, …) returns **HTTP 400**;
-- `chat_template_kwargs` returns **HTTP 400** — remove it from requests
-  (so `enable_thinking: false` now fails instead of working);
-- responses report `"model": "nemochonk"` — that is the engine's own name
-  for the route, not an error.
+- thinking **can be switched off**: send `reasoning_effort: "none"` or
+  `chat_template_kwargs: {"enable_thinking": false}`. Neither returns 400 any
+  more, and unknown effort values are accepted;
+- thinking arrives in **both** `reasoning` and `reasoning_content` (same
+  text — do not add them up);
+- the context limit is a hard **262,144** tokens; a longer prompt gets
+  HTTP 400;
+- if you send no sampling settings you get temperature 0.7, top_p 0.95 and
+  at most 4,096 output tokens — set `max_completion_tokens` yourself;
+- only `/v1/chat/completions` (and `/v1/messages`); there is no
+  `/v1/responses`.
 
-Unchanged: images work, tool calls use the same wire format
-(`finish_reason: tool_calls`), thinking is in **`reasoning`** (not
-`reasoning_content`).
+Unchanged: concurrent requests queue above 4, images work (PNG and WebP verified; JPEG is supported by the decoder but was not tested),
+tool calls use the same wire format (`finish_reason: tool_calls`), responses
+report `"model": "nemochonk"`.
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -88,12 +91,13 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 
 | What you see | What it is | What to do |
 |---|---|---|
-| `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` **and** `reasoning_content` |
+| `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` (or `reasoning_content`) |
+| `200` with empty `content`, no reasoning and `completion_tokens: 0` | The engine could not process the prompt (an image it cannot decode, more than 65,536 image tokens) and reports it as an empty answer | Check the image format and count; the operator sees the reason as `PREFILL FAILED` in the engine log |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
 | `"model": "nemochonk"` in responses | The engine's own name for the `spark-code-vision` route (earlier engines reported Qwen names) | Nothing — keep sending `spark-code-vision` |
-| `400` mentioning `reasoning_effort` or `chat_template` | The current engine accepts `reasoning_effort` only as `low`/`high`/`max` and rejects `chat_template_kwargs` | Drop `chat_template_kwargs`; send a supported effort or none |
-| First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper | Keep prompt prefixes stable across turns; don't reshuffle system context |
-| Image requests behave differently than last month | Vision depends on which engine holds the route | Images are accepted (`image_url`, data URIs included; a trivial image verified 12-19 on the current engine); check `deployed.yaml` `vision:` before relying on it |
+| `400` mentioning the maximum context length | The prompt is over 262,144 tokens | Compact the conversation |
+| First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper (a 100k-token conversation with screenshots: 25–57 s cold, 1–4 s per turn after) | Keep prompt prefixes stable across turns; don't reshuffle system context or rewrite earlier images |
+| Image requests behave differently than last month | Vision depends on which engine holds the route | Images are accepted (`image_url` with data URIs; PNG and WebP verified 12-21 on the current engine); check `deployed.yaml` `vision:` before relying on it |
 | Brief `503`s that clear on their own | A transient server-side condition with automatic recovery | Retry with backoff; it self-heals within a couple of minutes |
 | `404` or an error naming an unknown model | That model id isn't served | Use `spark-code-vision` |
 | An error on a model id you found in the docs | Every other id in the repo is **historical** — `spark-code-vision` is the only one served | Use `spark-code-vision` |
