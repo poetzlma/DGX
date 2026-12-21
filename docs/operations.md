@@ -21,7 +21,7 @@ day-2 runbook, rollback procedures, and troubleshooting. Model-level detail:
 
 Two llama-swap groups (`config/llama-swap.full.bak`):
 
-- **`resident`** (`swap: false, exclusive: false, persistent: true`) — a **single** always-on model on the route `spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is a deprecated alias until 2026-09-21, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)). **Since 2026-09-07 the slot is production Qwen3.8-Flash-Next on NVIDIA's NVFP4 checkpoint** ([§50](decisions.md#50-qwen38-flash-next-on-nvidias-official-nvfp4--dense-fp8-is-production--quality-over-speed-and-it-turned-out-faster-anyway-2026-09-07)) via the *hold-script pattern*: the `cmd:` is `bin/hold-qwen38-flash-nvidia.sh`, which calls `bin/launch-qwen38-flash-nvidia.sh` (starts the docker-managed engine container `qwen38-flash-next-one-spark` on :8000 if it is not running, refuses beside another engine, arms the host-memory watchdog) and then `sleep infinity` — llama-swap proxies to the container but does not launch or kill it, so SIGTERM from a config reload does **not** stop the engine (`~/qwen38-flash-next-one-spark/stop.sh` does). The block carries `useModelName: Qwen3.8-Flash-Next-NVFP4` because vLLM 404s on the route alias. The `on_startup` preload lists `spark-code-vision` again (since 09-07) so the hold script — and with it the watchdog — comes up with llama-swap after a reboot; the container itself is restarted by docker.service (`--restart unless-stopped`). Trial history on the slot: llama.cpp 08-27 (§47), blazux vLLM 09-02 (§48), MiaAI 09-05 (§49). `ttl: 0` — no idle unload; `healthCheckTimeout: 1800` covers cold starts. (Previous eras are preserved as config backups: `llama-swap.yaml.bak.20260801-prelaguna-swap` (solo laguna), `…20260722-prelaguna` (the `nemotron-3-puzzle-75b` + `qwen3.6-35b-a3b-vision` pair split `0.55`/`0.28`), and `llama-swap.full.bak` (full roster).)
+- **`resident`** (`swap: false, exclusive: false, persistent: true`) — a **single** always-on model on the route `spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id was removed everywhere on 2026-12-22). **Since 2026-09-07 the slot is production Qwen3.8-Flash-Next on NVIDIA's NVFP4 checkpoint** ([§50](decisions.md#50-qwen38-flash-next-on-nvidias-official-nvfp4--dense-fp8-is-production--quality-over-speed-and-it-turned-out-faster-anyway-2026-09-07)) via the *hold-script pattern*: the `cmd:` is `bin/hold-qwen38-flash-nvidia.sh`, which calls `bin/launch-qwen38-flash-nvidia.sh` (starts the docker-managed engine container `qwen38-flash-next-one-spark` on :8000 if it is not running, refuses beside another engine, arms the host-memory watchdog) and then `sleep infinity` — llama-swap proxies to the container but does not launch or kill it, so SIGTERM from a config reload does **not** stop the engine (`~/qwen38-flash-next-one-spark/stop.sh` does). The block carries `useModelName: Qwen3.8-Flash-Next-NVFP4` because vLLM 404s on the route alias. The `on_startup` preload lists `spark-code-vision` again (since 09-07) so the hold script — and with it the watchdog — comes up with llama-swap after a reboot; the container itself is restarted by docker.service (`--restart unless-stopped`). Trial history on the slot: llama.cpp 08-27 (§47), blazux vLLM 09-02 (§48), MiaAI 09-05 (§49). `ttl: 0` — no idle unload; `healthCheckTimeout: 1800` covers cold starts. (Previous eras are preserved as config backups: `llama-swap.yaml.bak.20260801-prelaguna-swap` (solo laguna), `…20260722-prelaguna` (the `nemotron-3-puzzle-75b` + `qwen3.6-35b-a3b-vision` pair split `0.55`/`0.28`), and `llama-swap.full.bak` (full roster).)
 - **`experiments`** (`swap: true, exclusive: true`) — the dormant pool. **At most one** member loads at a time; requesting a different one unloads the current and cold-loads the next. Each is a [copy-back model](#weight-offload--codeserver-copy-back): its weights rsync from codeserver first (+1–3 min, ~13 min for ds4), then the engine cold-loads (1–10 min vLLM, ~30–105 s for llama.cpp/ds4 binaries). `ttl: 3600`.
 
 > **⚠️ Swap-exclusive vs. itself, not vs. residents.** The `experiments` group only unloads *other experiments members* — it never evicts the resident. The resident holds ~104 GB of driver memory on a 121 GB box, so nothing else fits beside it, and **the GB10 hard-hangs on host OOM** with no remote recovery (it has, three times — latest 2026-08-15). Do not co-load by hand: **stop the resident engine first** (`~/qwen38-flash-next-one-spark/stop.sh`; the hold script and every launcher in this repo refuse to start beside another engine container), run the eval, then `bin/launch-qwen38-flash-nvidia.sh`. The old `park-prod-ds4.sh` / `restore-prod-ds4.sh` pair was deleted 2026-09-07 with the ds4 lane. See [decision §37](decisions.md#37-ds4-quant-eval-the-upstream-host-registration-oom-hard-hang-2026-08-02) and [Troubleshooting](#troubleshooting).
@@ -73,32 +73,34 @@ sudo systemctl start|stop|restart|status llama-swap
 tail -f ~/llm-stack/logs/llama-swap.log
 tail -f ~/llm-stack/logs/llama-swap.err
 
-# Resident slot (route spark-code-vision) — since 2026-12-21 (§54): the engine is
-# a bare process, spark.cu v6 (~/spark.cu-v6/build/spark-cu, Mistral 5 Nano,
-# 127.0.0.1:8001, no auth). bin/sparkcu-nano-supervisor.sh starts it, restarts it
-# after an exit and kills it under 6 GiB MemAvailable; llama-swap only proxies to
-# it via bin/hold-sparkcu-nano.sh and cannot stop it.
-tail -f ~/llm-stack/logs/sparkcu-nano.log           # engine + supervisor log
-curl -s http://127.0.0.1:8001/health                # {"status":"ok","ready":true,...}
-curl -s http://127.0.0.1:8001/v1/models             # id nemochonk, max_model_len 262144
-grep '\[prefill\]' ~/llm-stack/logs/sparkcu-nano.log | tail   # per request: T, cached, img, shared_with_prev, ms
-grep -c 'PREFILL FAILED' ~/llm-stack/logs/sparkcu-nano.log     # each one = a client got an empty 200
-grep -E 'MemAvailable' /proc/meminfo                # steady ~45 GiB
-journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 expected; rising = stop and look
-# Restart the engine (route answers again after ~45 s; the supervisor does the start):
-pkill -TERM -f 'spark.cu-v6/build/spark-cu'
-# Stop it for good (supervisor first, or it comes straight back):
-pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'
-# Start again: the hold script does it on the next llama-swap (re)start, or by hand:
-(setsid nohup ~/llm-stack/bin/sparkcu-nano-supervisor.sh >/dev/null 2>&1 < /dev/null &)
-# Rebuild (100 s). The tree must carry patches/sparkcu-v6-37a7432-local.patch.
-# Build into a side directory and swap the file — a crash during `make` would
-# otherwise make the supervisor start a half-linked binary:
-(cd ~/spark.cu-v6 && make -j BUILD_DIR=build-dev spark-cu && cp -p build-dev/spark-cu build/spark-cu.new && mv build/spark-cu.new build/spark-cu)
-# Same-harness check against the lane (loads the live engine; ~4 min):
-AB_BASE=http://127.0.0.1:8001 AB_MODEL=nemochonk AB_LABEL=check AB_EFFORT=high AB_EFFORT_OFF=low python3 bin/ab-flash-quality.py
-# Stopped rollback container — never start it beside the engine (host OOM):
-#   nemochonk (vLLM lane, §53). Its runbook lines are in git history (991e86b).
+# Resident slot (route spark-code-vision) — since 2026-12-21 evening (§55): the
+# engine is the docker container dsv41-1017-exl3-tf (DeepSeek-V4.1-Flash-1214 on
+# TensorFold, 127.0.0.1:8888, no auth), recipe dir
+# ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark, settings in its scripts/local.sh.
+# llama-swap only proxies to it; bin/hold-dsv41.sh (the llama-swap cmd) starts it
+# when it is not running. It leaves ~5 GiB MemAvailable: run nothing heavy beside it.
+docker logs -f dsv41-1017-exl3-tf                   # engine log
+docker logs --since 10m dsv41-1017-exl3-tf 2>&1 | grep '\[tensorfold\] done'   # per request: prompt, cached, tokens, ttft, tok/s, queued
+docker logs dsv41-1017-exl3-tf 2>&1 | grep 'sessions:' | tail   # prefix-cache resumes (none for image conversations)
+curl -s http://127.0.0.1:8888/v1/models             # id DeepSeek-V4.1-Flash-1214
+grep -E 'MemAvailable' /proc/meminfo                # idle 4.8-5.9 GiB; lowest seen under load 4.5; memguard kills at 1.5
+pgrep -af memguard                                  # the recipe's watchdog must be running
+journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 1-2 lines per boot are normal; more under load = stop and look
+tail ~/llm-stack/logs/dsv41/hold-launch.log         # what the hold script did at the last (re)start
+# Restart the engine (1-2 min with a warm page cache, ~8 min cold):
+(cd ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark && ./start.sh restart)
+# Changing DRAFTS, PARALLEL, CONTEXT or VISION in scripts/local.sh rebuilds kernel
+# assets before the load: ~8 min extra with the route down.
+# Stop it (it stays down until llama-swap re-runs the hold script: a write to
+# config/llama-swap.yaml, a llama-swap restart, or a reboot):
+(cd ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark && ./stop.sh)
+# After a reboot: llama-swap preloads the route -> bin/hold-dsv41.sh -> ./start.sh.
+# NOT yet exercised by a real reboot; if the route is down, read hold-launch.log.
+# More memory margin, in order (the last three need sudo and are not applied):
+#   DRAFTS=0 (+~3 GiB, halves decode speed) | headless boot (multi-user.target) |
+#   vm.watermark_boost_factor=0 | spark-attic daemon (+~2 GiB, needs headless; not reviewed)
+# Replay real requests against the lane (the check that found its gaps, §55):
+#   logs/proxy/<date>/spark-code-vision/*.req.json -> POST to 127.0.0.1:8080
 
 # Dormant (copy-back) engines — a container exists only while that model is loaded.
 # Names follow each launcher's --name (vllm-qwen-27b-int4-dflash, vllm-qwen-27b-fp8,
@@ -120,16 +122,15 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 ### Roll the coding default back
 
 ```sh
-# CURRENT STATE (2026-12-21, §54): the route serves Mistral 5 Nano on spark.cu v6
-# (bare process, 127.0.0.1:8001). ONLY rollback layer = the vLLM lane (§53),
-# container nemochonk, stopped, weights on disk:
-#   1. pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'
-#      then wait until MemAvailable is back above 100 GiB
-#   2. cp config/llama-swap.yaml.bak.20261221-pre-sparkcu config/llama-swap.yaml
-#      (live-watched: this IS the deploy; bin/hold-nemochonk-nano.sh starts the
-#      container and re-arms memwatch.sh; minutes, not seconds)
-#   Client deltas back: thinking always on, reasoning_effort only low|high|max
-#   (else 400), chat_template_kwargs 400, thinking only in `reasoning`.
+# CURRENT STATE (2026-12-21 evening, §55): the route serves DeepSeek-V4.1-Flash-1214
+# (container dsv41-1017-exl3-tf, 127.0.0.1:8888). THERE IS NO ROLLBACK LANE: the
+# Mistral weights, the nemochonk container and image (§53, §54) were deleted on
+# 2026-12-21 at the operator's request, the Qwen lanes on 2026-12-20. Going back
+# to any earlier model is a re-download first:
+#   - Mistral 5 Nano on spark.cu: fetch mistralai/NemoChonk-Nano-95B-A7B-Preview
+#     (59 G) to ~/models/, ./stop.sh the DeepSeek container, wait for memory, then
+#     cp config/llama-swap.yaml.bak.20261221-pre-dsv41 config/llama-swap.yaml
+#     (the build ~/spark.cu-v6, its patch and both scripts are still here).
 # The Qwen lanes named below were all DELETED on 2026-12-20; the text is history.
 # Behind it sit the layers described below, written 2026-09-07 — read "the
 # route serves" there as "the NVIDIA lane (§50) served":
@@ -234,17 +235,19 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 ├── config/
 │   ├── llama-swap.yaml             # ACTIVE config — LOCKED MODE (resident only; live-watched = deploy)
 │   └── llama-swap.full.bak         # full roster (resident + experiments groups) — restore to unlock
-├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-19)
+├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-21)
 ├── patches/
-│   ├── sparkcu-v6-37a7432-local.patch # PROD (§54) — WebP, image-token cap, image-aware prefix cache, usage, logging
+│   ├── sparkcu-v6-37a7432-local.patch # history (§54, weights deleted) — WebP, image-token cap, image-aware prefix cache, usage, logging
 │   ├── qwen38-flash-next-one-spark/   # PROD — our 5 GB10 fixes to the gitcommit90 recipe + the ngram_gather shim
 │   ├── qwen38-flash-dgx/              # rollback lane — MADV_RANDOM patch for the blazux recipe (§48)
 │   └── dflash2/                        # history — DFlash2 drafter patches for the deleted 27B lane (§45)
 ├── bin/
 │   ├── launch-qwen38-flash-nvidia.sh   # RESIDENT — start the prod container (:8000, KV 16 GiB, arms the watchdog)
-│   ├── hold-sparkcu-nano.sh            # RESIDENT (§54) — llama-swap cmd: ensure the spark.cu supervisor, then sleep
-│   ├── sparkcu-nano-supervisor.sh      # RESIDENT (§54) — keeps the spark.cu engine alive on :8001, host-memory watchdog
-│   ├── hold-nemochonk-nano.sh          # ROLLBACK (§53) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
+│   ├── hold-dsv41.sh                   # RESIDENT (§55) — llama-swap cmd: start the DeepSeek container if it is not running, then sleep
+│   ├── dl-dsv41-1214.sh                # download for the §55 lane (never run two at once)
+│   ├── hold-sparkcu-nano.sh            # history (§54, weights deleted) — llama-swap cmd: ensure the spark.cu supervisor, then sleep
+│   ├── sparkcu-nano-supervisor.sh      # history (§54) — keeps the spark.cu engine alive on :8001, host-memory watchdog
+│   ├── hold-nemochonk-nano.sh          # history (§53, container + weights deleted) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
 │   ├── hold-qwen38-flash-nvidia.sh     # llama-swap cmd for the route: ensure engine + watchdog, then sleep
 │   ├── ab-flash-quality.py             # same-harness A/B: graded coding tasks, tool call, 64k needles, c=1/c=4
 │   ├── smoke-qwen38.py                 # correctness smoke (template, thinking budget, tools, retrieval)

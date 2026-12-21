@@ -1434,3 +1434,125 @@ There is no layer behind §53: every Qwen lane was deleted on 2026-12-20.
 To go back one step only — the engine before the cache patches —
 `build/spark-cu.prev-20261221` is the binary with just the WebP, cap and
 logging changes.
+
+## §55 The route serves DeepSeek-V4.1-Flash-1214 on the Mia-AiLab one-Spark recipe — operator's call after one evening's trial, Mistral deleted (2026-12-21)
+
+**Decision (operator's call).** `spark-code-vision` moved from Mistral 5 Nano
+on spark.cu (§54, that morning) to **DeepSeek-V4.1-Flash-1214** on the
+`MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark` recipe @`b08c320`
+(ashhart/TensorFold @`83b5b7f1` + the recipe's 102 patches, EXL3 experts at
+1.55 bpw, 107.6 GiB loaded). Operator, in order: "I really don't like the
+Mistral", "delete the Mistral rollback", after the first results "it looks
+really good", and finally "make it the new default ... get rid of Mistral
+weights for now, this model was shit in comparison". There was **no A/B and
+no graded suite**; the judgement is the operator's, on a smoke test, a replay
+of real requests and an evening of use.
+
+**What runs** (`scripts/local.sh` in the recipe dir; everything else is the
+recipe default):
+
+| Setting | Recipe default | Here | Why |
+|---|---|---|---|
+| `HOST` | 0.0.0.0 | 127.0.0.1 | the engine has no auth |
+| `PARALLEL` | 4 | 2 | operator: "pin the lane to two requests", after free memory dipped to 3.3 GiB with four slots |
+| `CONTEXT`, `POOL_TOKENS` | 1,048,576 | 524,288 | +0.9 GiB; largest real prompt that day was 86k |
+| `DRAFTS` | 1 | 1 | first boot ran 0 for margin; on again once 8-9 GiB free was measured |
+| `VISION` | 1 | 1 | first boot ran 0; native encoder costs nothing idle |
+
+The recipe's three host prerequisites are **not** met, because they need
+sudo: headless boot, the `spark-attic` daemon (+2 GiB of display carveout)
+and `vm.watermark_boost_factor=0`. The operator's position: fine for now,
+that is the option if memory becomes a problem.
+
+**Measured here, 2026-12-21, single runs unless noted:**
+
+| | drafts off, 4 slots | drafts on, 2 slots (as deployed) |
+|---|---|---|
+| MemAvailable after load | 8.1 GiB | 4.8 GiB |
+| lowest MemAvailable under load | — | 3.3 GiB at c=1 with 4 slots; 4.5 and 4.9 GiB at c=2 with 2 slots |
+| code decode, c=1 | 28 tok/s | 64 and 68 tok/s |
+| 76k cold prompt | 51 s, needle found | — |
+| load time | 450 s cold | 98 s with a warm page cache |
+
+Replay of real requests from `logs/proxy/2026-12-21/spark-code-vision/`
+(25 at c=1, 9 at c=2): 34 of 34 answered, none empty, every tool call a
+known tool with valid JSON, median decode 48 tok/s, median 306 completion
+tokens of which 78% thinking. Output-token totals were close to Mistral's
+on the same requests (12.2k vs 10.2k over 18 comparable).
+
+**What the replay found, all still open:**
+
+- **No prefix cache for a conversation that contains an image.** A follow-up
+  turn on a 63k two-image conversation was read from token 0 and both images
+  encoded again (7 s each): 53 s to the first token, every turn. Text-only
+  conversations resume from the session cache in 1-4 s. About 64% of that
+  morning's requests carried an image. spark.cu had the same gap until we
+  patched it (§54); here it is unpatched.
+- **Heavy thinking.** `--reasoning-effort high` is the server default. A
+  trivial "predict the user's next message" side request spent 3,973
+  thinking tokens (130 s; Mistral 7 s). On a tiny synthetic image prompt one
+  of two runs thought for the whole 3,000-token budget and returned empty
+  content (upstream issue #7); none of the 34 real requests did.
+- **Concurrent cold prompts serialise**: two 60-70k image prompts together
+  took 64 s and 121 s to the first token.
+- **One NVRM `NV_ERR_NO_MEMORY` line under load** (23:12:33, first c=2
+  replay), beyond the one or two each boot logs. Not repeated in the heavier
+  test that followed.
+
+**Not vetted:** the 102 engine patches and the base image (the Dockerfile's
+fetches are pinned by hash). Upstream open issues at the time: #7 thinking
+loop, #6 GPU fault on the first tool request after a retrieval, #1 HTTP 500
+on some long prompts, #10 tool names over 64 characters rejected. None was
+hit here.
+
+**No rollback.** The same evening the operator had the vLLM Mistral lane
+(§53: container, image, 62 G checkpoint) and then the spark.cu weights (§54:
+59 G) deleted. The Qwen lanes went on 12-20. What remains of §54 is the
+engine build `~/spark.cu-v6`, its patch and scripts. If this lane fails, the
+route is down until something is downloaded again.
+
+**After a reboot** llama-swap preloads the route, `bin/hold-dsv41.sh` sees
+no container and runs the recipe's `./start.sh` (it refuses under 112 GiB
+MemAvailable). Written and tested only for the already-running case; a real
+reboot has not been done.
+
+**Lessons from the setup:** `dl-dsv41-1214.sh` run twice put two `curl -C -`
+writers on each file and corrupted the partials (livelock, 78 restarts) —
+never start it while another is alive. `tf-dsv41-engram-pack` on a local
+source dir needs `config.json` and `model.safetensors.index.json` beside the
+two shards, or it fails with a bare `FileNotFound`. Changing drafts, slots or
+vision rebuilds the kernel assets before loading (~8 min, route down). A
+`max_tokens` of 300 in a smoke request on a thinking model returns an empty
+answer that reads like a server limit; use thousands.
+
+**Addendum 2026-12-22: the `qwen3.8-27b` alias is retired.** Operator: "we
+retire the Qwen line ... get rid of the legacy thing also on the LLM
+gateway". Removed from `config/llama-swap.yaml` (with the
+`deepseek-v4-flash-0731` tombstone), from `deployed.yaml`'s `model_list`,
+from the LiteLLM config on the gateway host (backups `*.bak-20261222-*`,
+container recreated with `docker compose up -d --force-recreate litellm`)
+and from the 12 scoped keys (key list backed up in `infra/backups/` first;
+two keys on `all-team-models` untouched). Gateway spend logs for the last 90
+days: 293 requests used the old id, the last real ones on 2026-10-27
+(`mac-code-client`, `max_code_devserver`, `opencode_windows`, `chris_coding`)
+plus three zero-cost ones from `MAC_keychain` on 2026-12-20. A client still
+configured with the old id now gets HTTP 401 from the gateway (400 from
+llama-swap on the LAN). Verified with a temporary scoped key: the new id
+answers, the old one is refused, and the spend row is priced.
+
+
+**Addendum 2026-12-22: cached prompt tokens are billed at the full input
+price.** Unlike the earlier engines, this one reports
+`prompt_tokens_details.cached_tokens`, and LiteLLM bills those at
+`cache_read_input_token_cost` — which was unset, so cached prompt tokens
+were free. From the cutover until the fix the gateway billed about a tenth
+of list price (22:00 hour local: $0.0265 billed against $0.3126 at list;
+before the cutover spend equalled list exactly). The standing check
+(`spend = 0 AND prompt_tokens > 0`) does **not** catch this: no row was zero.
+Operator: "we don't discount cache". `cache_read_input_token_cost:
+0.0000001` added to the route in `deployed.yaml`, gateway config regenerated
+and the container recreated. Verified with a temporary key: the same 3,173
+token prompt sent twice, the second with 3,168 cached tokens, both billed at
+exactly list price. Check after any engine change: compare `sum(spend)` with
+`sum(prompt_tokens)*in + sum(completion_tokens)*out` for the first hour.
+The under-billed rows of that window were not backfilled.

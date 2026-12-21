@@ -10,6 +10,10 @@ Written 21:55. Pick up from "Next steps" below.
 > Before resuming, make sure no old `dl-hf-repo-parallel.sh` workers are alive.
 > `nemochonk` is now the stopped rollback container, not the live lane.
 
+> **Closed 2026-12-21 evening (decisions §55).** The DeepSeek trial was resumed and
+> put on the route; both Mistral lanes and their weights were deleted. This file is
+> history: `nemochonk` no longer exists and the steps below are done.
+
 ## State right now
 
 - **Route `spark-code-vision`: live** on Mistral 5 Nano, container `nemochonk` (127.0.0.1:8000), watchdog

@@ -31,19 +31,24 @@ header in the same edit.
 
 ## Hard rules
 
-- **Know which engine is resident before applying the rules below (2026-12-21,
-  §54).** Today it is **Mistral 5 Nano on spark.cu v6** — a bare process
-  (`~/spark.cu-v6/build/spark-cu`, 127.0.0.1:8001, `max-batch 4`, ~64 GiB of
-  GPU memory, ~45 GiB MemAvailable), started and restarted by
-  `bin/sparkcu-nano-supervisor.sh`, held by `bin/hold-sparkcu-nano.sh`. The
-  server has **no auth**: it must stay on 127.0.0.1. Stop it with
-  `pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v6/build/spark-cu'`
-  — killing only the engine makes the supervisor start it again (~45 s).
-  The binary carries `patches/sparkcu-v6-37a7432-local.patch`; a plain
-  `make` in a clean upstream checkout loses WebP support and the image
-  prefix cache. The stopped docker container `nemochonk` (vLLM, §53) is the
-  only rollback: never start it beside the engine, and do not `docker rm`
-  it (a re-created container recompiles a kernel, ~8.5 min). The Flash-Next
+- **Know which engine is resident before applying the rules below (2026-12-21
+  evening, §55).** Today it is **DeepSeek-V4.1-Flash-1214** on the Mia-AiLab
+  one-Spark recipe — docker container `dsv41-1017-exl3-tf` (TensorFold,
+  127.0.0.1:8888, 2 slots, context 524288, drafts + vision on), recipe dir
+  `~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark`, settings in its
+  `scripts/local.sh`. It loads **107.6 GiB and leaves about 5 GiB
+  MemAvailable** — the thinnest margin this box has run: nothing else
+  memory-hungry may run beside it (no builds, no second container, no big
+  page-cache-independent jobs). `bin/hold-dsv41.sh` (the llama-swap cmd)
+  starts it when it is not running, so **any write to
+  `config/llama-swap.yaml` or a llama-swap restart re-launches a stopped
+  engine**. The server has **no auth**: it must stay on 127.0.0.1. Stop:
+  `./stop.sh` in the recipe dir; restart: `./start.sh restart` (changing
+  drafts, slots or context rebuilds kernel assets first, ~8 min with the
+  route down). The recipe's `memguard` kills the container at 1.5 GiB
+  MemAvailable. There is **no rollback lane**: the Mistral lanes (§53, §54)
+  and their weights were deleted on 2026-12-21 at the operator's request;
+  `~/spark.cu-v6` is an engine build without weights. The Flash-Next
   numbers further down describe **deleted** Qwen lanes; the memory and
   no-second-engine rules apply unchanged.
 
@@ -51,7 +56,8 @@ header in the same edit.
   suite (§54).** `logs/proxy/<date>/spark-code-vision/*.req.json` holds real
   request bodies. On 12-21 the suite passed 8/8 while replay showed empty
   answers for WebP images and no prefix cache for the 64% of requests that
-  carry an image.
+  carry an image. The same replay on the DeepSeek lane (§55) found that it
+  has no prefix cache for image conversations either — still open.
 
 - **Do not bench or fan out against the live route casually (trial window v2,
   §48).** Since 2026-09-02 the Flash-Next engine on `qwen3.8-27b` is vLLM with

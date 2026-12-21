@@ -26,29 +26,30 @@ Everything below is independent of it.
 legacy aliases (`deepseek-v4-flash-0731`, `deepseek-v4-flash-ds4`,
 `laguna-s-2.1`, `nemotron-3-puzzle-75b`, `qwen3.6-27b`, `qwen3.6-35b-a3b`) are
 **retired** — they now return HTTP 400, and every key is scoped to
-`spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id is still mapped as a deprecated alias, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
+`spark-code-vision` (renamed 2026-09-07 from `qwen3.8-27b`; the old id was a deprecated alias until 2026-12-22 and is now refused, [§51](decisions.md#51-the-route-is-spark-code-vision-qwen38-27b-was-the-name-of-a-model-we-no-longer-serve-2026-09-07)) alone. If your client still sends one of those names, change the
 model id; there is no alias to fall back on.
 
-**What you're talking to:** since **2026-12-21**, Mistral 5 **Nano** (95B MoE,
-~7B active), a reasoning model, on a different engine (spark.cu) than the two
-days before, served under the same `spark-code-vision` model id. Rules that
-changed with the engine:
+**What you're talking to:** since the evening of **2026-12-21**,
+**DeepSeek-V4.1-Flash-1214**, a reasoning model, served under the same
+`spark-code-vision` model id. Rules that changed with the model:
 
-- thinking **can be switched off**: send `reasoning_effort: "none"` or
-  `chat_template_kwargs: {"enable_thinking": false}`. Neither returns 400 any
-  more, and unknown effort values are accepted;
-- thinking arrives in **both** `reasoning` and `reasoning_content` (same
-  text — do not add them up);
-- the context limit is a hard **262,144** tokens; a longer prompt gets
-  HTTP 400;
-- if you send no sampling settings you get temperature 0.7, top_p 0.95 and
-  at most 4,096 output tokens — set `max_completion_tokens` yourself;
-- only `/v1/chat/completions` (and `/v1/messages`); there is no
-  `/v1/responses`.
+- thinking arrives in **`reasoning_content`** only (the previous engine sent
+  it in `reasoning` as well);
+- thinking is on by default and is heavy: about three quarters of the output
+  tokens in real traffic. Switch it off with
+  `chat_template_kwargs: {"enable_thinking": false}`;
+- the context limit is **524,288** tokens;
+- at most **2** requests run at once; more wait in a queue;
+- if you send no output limit the engine allows up to 131,072 tokens — set
+  `max_completion_tokens` yourself;
+- **a conversation that contains an image is not cached**: every turn re-reads
+  the whole conversation (about 50 s before the first token at 60k tokens).
+  Text-only conversations are cached and start in 1-4 s;
+- `/v1/chat/completions`, `/v1/messages` and `/v1/responses` all answer.
 
-Unchanged: concurrent requests queue above 4, images work (PNG and WebP verified; JPEG is supported by the decoder but was not tested),
-tool calls use the same wire format (`finish_reason: tool_calls`), responses
-report `"model": "nemochonk"`.
+Unchanged: images work (PNG and WebP verified), tool calls use the same wire
+format (`finish_reason: tool_calls`). Responses report
+`"model": "DeepSeek-V4.1-Flash-1214"`.
 
 ```sh
 GATEWAY=https://<gateway-host>   # as supplied with your key
@@ -70,10 +71,10 @@ configuration errors. Set these explicitly.
 
 | Setting | Value | What goes wrong otherwise |
 |---|---|---|
-| **Context window** | `262144` | A client that declares less silently wastes most of the window. The current engine would accept more (up to 1 048 576), but nothing beyond short prompts has been tested on it here — stay at 262 144 until this page says otherwise. |
+| **Context window** | `524288` | A client that declares less silently wastes most of the window. The largest prompt actually run here is 86k tokens. |
 | **Request timeout** | **≥ 1200 s** | Long fresh prompts take time before the first token, and when several clients send them at once they wait for each other. A 60–120 s timeout aborts *after* the expensive work is done, and the retry repeats it. (Not yet re-measured on the current engine.) |
-| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This engine puts thinking in **`reasoning`**. The field name has flipped at engine swaps before. A client reading only one field silently shows empty responses. |
-| **`max_tokens`** | ≥ 2000 for real work | Thinking is charged against the same budget and cannot be turned off. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length`. |
+| **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This engine puts thinking in **`reasoning_content`**. The field name has flipped at engine swaps before. A client reading only one field silently shows empty responses. |
+| **`max_tokens`** | ≥ 4000 for real work | Thinking is charged against the same budget. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length` (seen here at 300 and once at 3,000). |
 | **`reasoning_effort`** | omit, or `low` / `high` / `max` | Any other value is rejected with HTTP 400. `low` is the cheapest setting; there is no "off". |
 | **Concurrent requests** | **≤ 4 per client** | The engine accepts 4 in flight and **queues** the rest. Keep prompt prefixes stable across parallel calls. |
 
@@ -94,7 +95,7 @@ incrementally — you see thinking tokens within a second, not buffered to the e
 | `200` with empty `content` | Thinking consumed the whole budget, or you're reading the wrong field | Raise `max_tokens`; read `reasoning` (or `reasoning_content`) |
 | `200` with empty `content`, no reasoning and `completion_tokens: 0` | The engine could not process the prompt (an image it cannot decode, more than 65,536 image tokens) and reports it as an empty answer | Check the image format and count; the operator sees the reason as `PREFILL FAILED` in the engine log |
 | Time-to-first-token suddenly a minute or more | Several fresh long prompts arrived together and are queued behind each other's prefill | Reduce fan-out; keep prefixes stable so the cache absorbs the repeat work; don't lower the timeout |
-| `"model": "nemochonk"` in responses | The engine's own name for the `spark-code-vision` route (earlier engines reported Qwen names) | Nothing — keep sending `spark-code-vision` |
+| `"model": "DeepSeek-V4.1-Flash-1214"` in responses | The engine's own name for the `spark-code-vision` route (earlier engines reported `nemochonk` or Qwen names) | Nothing — keep sending `spark-code-vision` |
 | `400` mentioning the maximum context length | The prompt is over 262,144 tokens | Compact the conversation |
 | First request slow, later ones fast | Cold start, plus prompt-prefix caching that makes repeated prefixes far cheaper (a 100k-token conversation with screenshots: 25–57 s cold, 1–4 s per turn after) | Keep prompt prefixes stable across turns; don't reshuffle system context or rewrite earlier images |
 | Image requests behave differently than last month | Vision depends on which engine holds the route | Images are accepted (`image_url` with data URIs; PNG and WebP verified 12-21 on the current engine); check `deployed.yaml` `vision:` before relying on it |

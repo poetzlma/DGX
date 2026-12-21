@@ -8,122 +8,146 @@
 #   `not_serving:` history — dormant, dark, and retired lanes. NOTHING in that
 #                block answers a request today. Do not configure a client from it.
 #
-# Last verified against the running stack: 2026-12-21
-#   curl -s http://127.0.0.1:8080/running    # -> spark-code-vision (+ deprecated qwen3.8-27b), state ready, proxy :8001
-#   curl -s http://127.0.0.1:8001/v1/models  # -> id nemochonk, max_model_len 262144 (spark.cu since 12-21, §54)
-#   pgrep -af 'sparkcu-nano-supervisor|build/spark-cu'   # -> supervisor + engine
+# Last verified against the running stack: 2026-12-21 (late evening)
+#   curl -s http://127.0.0.1:8080/running    # -> spark-code-vision only, state ready, proxy :8888
+#   curl -s http://127.0.0.1:8888/v1/models  # -> id DeepSeek-V4.1-Flash-1214, owned_by tensorfold (§55)
+#   docker ps --format '{{.Names}} {{.Status}}'   # -> dsv41-1017-exl3-tf Up ...
 # If this file disagrees with those commands, the commands win and this file is
 # a bug. Fix it in the same session.
 
 # ═══════════════════════════════════════════════════════════════════════════
 # LIVE — the entire client contract
 # ═══════════════════════════════════════════════════════════════════════════
-# Since 2026-12-21 (decisions §54) the route `spark-code-vision` is served by
-# Mistral 5 Nano (NemoChonk-Nano-95B-A7B-Preview: 95B MoE, ~7B active) on the
-# spark.cu v6 engine — a bare process on 127.0.0.1:8001. It replaced the vLLM
-# container of §53 (same model, 12-19 -> 12-21), which is stopped and kept as
-# the rollback.
-# CHANGED vs §53: thinking can be switched off (reasoning_effort none, or
-# chat_template_kwargs enable_thinking false — no more HTTP 400); thinking is
-# in BOTH `reasoning` and `reasoning_content`; engine context 262144 (was 1M);
-# no /v1/responses. Unchanged: route id, model "nemochonk" in responses, max 4
-# in flight, vision, tools.
+# Since 2026-12-21 ~22:05 (decisions §55) the route `spark-code-vision` is
+# served by DeepSeek-V4.1-Flash-1214 on the Mia-AiLab one-Spark recipe
+# (TensorFold engine, EXL3 experts at 1.55 bpw) — docker container
+# dsv41-1017-exl3-tf on 127.0.0.1:8888. It replaced Mistral 5 Nano on spark.cu
+# (§54, that morning). Operator's call after a same-evening trial; the Mistral
+# weights and both Mistral lanes are DELETED. There is NO rollback lane.
+# CHANGED vs §54: responses carry model "DeepSeek-V4.1-Flash-1214"; thinking
+# is in `reasoning_content` ONLY (no `reasoning` key); context 524288 (was
+# 262144); max 2 in flight (was 4); /v1/responses and /v1/messages answer on
+# the engine; an image anywhere in a conversation disables the prefix cache
+# for that conversation (every turn re-reads the whole prompt).
+# Unchanged: route id, price, vision, tools.
 live:
   model_id: spark-code-vision      # put THIS id in client configs
-  since: 2026-12-21                # this engine (§54); the model since
-                                   # 2026-12-19 (§53). The route id itself
-                                   # dates from 2026-09-07 (§51).
-  status: serving since 2026-12-21; A/B'd against the previous lane (8/8
-          graded suite, one run) and checked by replaying real requests;
-          no soak test (decisions §54)
+  since: 2026-12-21                # this engine and model (§55). The route
+                                   # id itself dates from 2026-09-07 (§51).
+  status: serving since 2026-12-21 evening; smoke-tested and checked by
+          replaying 34 real requests from that day (all answered, every
+          tool call valid). No graded suite, no A/B, no soak (decisions §55)
 
   # ── The four numbers a coding harness must configure ──────────────────
-  context_window: 262144           # the engine's hard limit (max-seq). A
-                                   # longer chat-completions prompt gets
-                                   # HTTP 400. Needles found at 69k; real
-                                   # 100-120k conversations replayed.
+  context_window: 524288           # the engine's hard limit (half the
+                                   # recipe's 1M, to save memory). The KV
+                                   # pool is ALSO 524288 tokens and is
+                                   # shared by the two slots: two requests
+                                   # in flight share it. Largest prompt
+                                   # actually run here: 86k.
   max_output_tokens: 32768         # RECOMMENDED client cap. The engine's
                                    # own default when the client sends
-                                   # nothing is 4096. Thinking is charged
-                                   # against it.
+                                   # nothing is 131072. Thinking is charged
+                                   # against it, and about 3/4 of output
+                                   # tokens were thinking in the replay.
   request_timeout_s: 1200          # unchanged. Cold prefill measured here:
-                                   # ~3,700 tok/s text (69k in 18.5 s),
-                                   # ~1,800 tok/s with images (100k in up
-                                   # to 57 s). Do not lower below 900.
-  max_concurrent_requests: 4       # spark.cu --max-batch 4: extra requests
-                                   # QUEUE. Measured 131-137 tok/s
-                                   # aggregate at c=4.
+                                   # ~1,500 tok/s (76k in 51 s). Two cold
+                                   # 60-70k prompts arriving together wait
+                                   # on each other: 64 s and 121 s to first
+                                   # token. Do not lower below 900.
+  max_concurrent_requests: 2       # engine slots (PARALLEL=2, recipe
+                                   # default 4, pinned by the operator for
+                                   # memory margin). Extra requests QUEUE.
 
   # ── Capabilities ──────────────────────────────────────────────────────
-  vision: true                     # verified 2026-12-21 with real requests:
-                                   # PNG and WebP data URIs, five
-                                   # screenshots in one conversation. Up
-                                   # to 65,536 image tokens per request.
-  tools: true                      # verified 2026-12-21: auto and forced
-                                   # tool choice, multi-call answers,
-                                   # finish_reason tool_calls.
+  vision: true                     # verified 2026-12-21: PNG and WebP data
+                                   # URIs, two screenshots in real 60-70k
+                                   # conversations. Up to 50 images and
+                                   # 40,000 image tokens per request, about
+                                   # 7 s to encode a full-size screenshot.
+                                   # NO PREFIX CACHE for a conversation
+                                   # that contains an image: measured 53 s
+                                   # to first token on a follow-up turn of
+                                   # a 63k two-image conversation.
+  tools: true                      # verified 2026-12-21 by replay: 20-tool
+                                   # catalogues, multi-call answers,
+                                   # finish_reason tool_calls, arguments
+                                   # valid JSON in every call.
   streaming: true                  # recommended
-  thinking: true                   # on by default; reasoning_effort
-                                   # none switches it off, as does
-                                   # chat_template_kwargs enable_thinking
-                                   # false. Unknown effort values are
-                                   # accepted, not rejected.
+  thinking: true                   # on by default at reasoning effort
+                                   # high (the server default). Verified
+                                   # off switch: chat_template_kwargs
+                                   # {"enable_thinking": false}.
+                                   # reasoning_effort "low" is accepted;
+                                   # its effect was not measured.
+                                   # KNOWN WEAKNESS: thinking can run to
+                                   # the token cap and leave `content`
+                                   # empty (seen once on a tiny synthetic
+                                   # image prompt; 0 of 34 real requests).
+                                   # A trivial side request spent 3,973
+                                   # thinking tokens (130 s).
 
   # ── API-shape gotcha: read this before writing a client ───────────────
-  thinking_field: reasoning        # verified 2026-12-21: this engine sends
-                                   # the same text in `reasoning` AND
-                                   # `reasoning_content`. Earlier lanes
-                                   # used one or the other. READ EITHER,
-                                   # do not add them up.
+  thinking_field: reasoning_content  # verified 2026-12-21: this engine
+                                   # sends `reasoning_content` and NO
+                                   # `reasoning` key. The previous lane
+                                   # sent both. Read either key.
 
-  sampling_defaults:               # Mistral's recommendation for this
-    temperature: 1.0               # model. The engine does NOT apply them:
-    top_p: 1.0                     # with nothing sent it uses temperature
-    min_p: 0.005                   # 0.7, top_p 0.95 — send them explicitly.
+  sampling_defaults:               # what the engine applies when the
+    temperature: 1.0               # client sends nothing (startup log).
+    top_p: 1.0
 
-  # ── Aliases: ONE, deprecated. ─────────────────────────────────────────
-  # `qwen3.8-27b` is the route's former id (2026-08-16 → 09-07). It is still
-  # mapped to the same backend at LiteLLM, in config/llama-swap.yaml and on
-  # every key (keys verified 2026-12-19: a scoped key lists both ids); its
-  # 2026-09-21 removal target passed without the removal being done.
-  # NOTE the engine itself answers ONLY to `nemochonk`; llama-swap rewrites
-  # the route id via `useModelName`. Responses carry model: "nemochonk" — do
-  # not treat that as an error.
-  aliases:
-    - qwen3.8-27b   # deprecated 2026-09-07; still mapped as of 2026-12-19
+  # ── Aliases: NONE (since 2026-12-22). ─────────────────────────────────
+  # `qwen3.8-27b`, the route's former id (deprecated 2026-09-07, §51), was
+  # removed on 2026-12-22 from LiteLLM, config/llama-swap.yaml and every key.
+  # Its last real use through the gateway was 2026-10-27. A client that still
+  # sends it gets an error and must switch to `spark-code-vision`.
+  # NOTE the engine itself answers ONLY to `DeepSeek-V4.1-Flash-1214`;
+  # llama-swap rewrites the route id via `useModelName`. Responses carry
+  # model: "DeepSeek-V4.1-Flash-1214" — do not treat that as an error.
+  aliases: []
 
   # ── Serving detail (operators; clients can ignore) ────────────────────
   engine:
-    weights: mistralai/NemoChonk-Nano-95B-A7B-Preview (stock checkpoint,
-             56 GiB flat in ~/models/NemoChonk-Nano-95B-A7B-Preview, fetched
-             2026-12-21, NO revision pin; Mistral 5 Ecosystem Open-Weight
-             License — see §53 on its Model-as-a-Service clause)
-    runtime: andginja/spark.cu v6 @37a7432 (C++/CUDA, no Python) +
-             patches/sparkcu-v6-37a7432-local.patch (WebP decode,
-             image-token cap 65536, image-aware prefix cache, snapshot
-             after a partial cache hit, image tokens in usage, logging);
-             binary ~/spark.cu-v6/build/spark-cu, a bare process kept
-             alive by bin/sparkcu-nano-supervisor.sh — llama-swap only
-             proxies to it (hold script, preloaded at startup) and
-             rewrites the model name
-    launcher: bin/hold-sparkcu-nano.sh     # the llama-swap cmd; starts
-              # bin/sparkcu-nano-supervisor.sh if it is not running
-    port_internal: 8001            # bound to 127.0.0.1 only; NO auth
-    config: profile v6-lossless (native MXFP4 experts top-8, INT4/FP8
-            non-expert weights, NVFP4 prefill, MTP 3), max-seq 262144,
-            max-batch 4, kv-tokens 1048576, served name nemochonk
-    host: GPU ~64 GiB => ~45 GiB MemAvailable steady; the supervisor kills
-          the engine under 6 GiB available (2 checks, 3 s apart)
-    measured_c1: {code_tok_s_thinking_on: 90 (suite median, temp 0),
-                  ttft_s_short: 0.2, cold_69k_ttft_s: 18.5, load_s: 35}
-    rollback:  # the vLLM lane (§53) — container nemochonk stopped, weights
-               # on disk. Nothing behind it: the Qwen lanes were deleted
-               # 2026-12-20.
-      - "pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f
-        'spark.cu-v6/build/spark-cu'; wait for memory to free; restore
-        config/llama-swap.yaml from
-        config/llama-swap.yaml.bak.20261221-pre-sparkcu (the nemochonk hold
-        script starts the container)."
+    weights: Mia-AiLab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark (EXL3 mul1,
+             experts at 1.55 bpw, 117 GB in
+             ~/models/hf/DeepSeek-V4.1-Flash-1214-One-DGX-Spark, sha256
+             checked) + the Engram tables of deepseek-ai/
+             DeepSeek-V4.1-Flash-1214 @1589ebaa packed for one node (203 GB
+             in ~/.cache/dsv41-tensorfold/engram-1589ebaa-r0of1, 200,004
+             rows read back identical; raw shards deleted). MIT licence.
+    runtime: recipe MiaAI-Lab/DeepSeek-V4.1-Flash-1214-One-DGX-Spark
+             @b08c320 in ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark,
+             ashhart/TensorFold @83b5b7f1 + 102 recipe patches (NOT
+             reviewed here), image tensorfold-dsv41:dsv41-mul1-tp2-
+             3304323c2bfe, container dsv41-1017-exl3-tf. llama-swap only
+             proxies to it and rewrites the model name.
+    launcher: bin/hold-dsv41.sh    # the llama-swap cmd, preloaded at
+              # startup: runs the recipe's ./start.sh when the container
+              # is not running (this is the after-reboot path; NOT yet
+              # exercised by a real reboot), otherwise parks
+    port_internal: 8888            # bound to 127.0.0.1 only; NO auth
+    config: scripts/local.sh — HOST=127.0.0.1, PARALLEL=2, CONTEXT and
+            POOL_TOKENS 524288, DRAFTS=1 (DSpark speculative decoding),
+            VISION=1 (native CUDA encoder), AUTO_DOWNLOAD=0; everything
+            else is the recipe default (--max-tokens 131072,
+            --reasoning-effort high, sessions = prefix cache on)
+    host: 107.6 GiB loaded => 4.8-5.9 GiB MemAvailable idle; lowest seen
+          under two concurrent real requests 4.5 GiB (3.3 GiB with four
+          slots). The recipe's memguard kills the container at 1.5 GiB.
+          The recipe's headless mode, spark-attic (+2 GiB) and
+          vm.watermark_boost_factor=0 are NOT applied (need sudo) — they
+          are the next step if memory becomes a problem.
+    measured_c1: {code_tok_s_drafts_on: 66,   # 64 and 68, two runs, incl. TTFT
+                 
+                  code_tok_s_drafts_off: 28, replay_median_decode_tok_s: 48,
+                  cold_76k_ttft_s: 51, load_s_warm_cache: 98,
+                  load_s_cold: 450}
+    rollback: NONE. The Mistral weights (both checkpoints), the nemochonk
+              container and image were deleted 2026-12-21 at the operator's
+              request; the Qwen lanes were deleted 2026-12-20. The spark.cu
+              build (~/spark.cu-v6) and its patch are still on disk but
+              have no weights. Restoring any earlier lane is a re-download.
 
 gateway:
   url: http://192.168.1.12:8079/v1
@@ -136,20 +160,20 @@ gateway:
 # ═══════════════════════════════════════════════════════════════════════════
 # LiteLLM model_list — drop-in for the proxy config on .7
 # ═══════════════════════════════════════════════════════════════════════════
-# ONE ROUTE, deliberately (2026-08-17) — plus, since 2026-09-07, its deprecated
-# former id as a second entry on the same backend (§51). The gateway serves
-# exactly the model that is loaded, and nothing else. Previously this list carried 18 names: the
+# ONE ROUTE, deliberately (2026-08-17). The gateway serves exactly the model
+# that is loaded, and nothing else. Previously this list carried 18 names: the
 # resident, six legacy aliases, and eleven dormant lanes that returned HTTP 400
-# ("could not find suitable inference handler"). `/v1/models` advertised all of
-# them, so every client — human or agent — saw a menu where 11 of 18 items did
-# not exist. All 12 API keys are scoped to `spark-code-vision` + the deprecated
-# `qwen3.8-27b` alias (2026-09-07), so the
-# catalog, the allowlists, and the loaded engine finally agree.
+# ("could not find suitable inference handler"). From 2026-09-07 to 2026-12-22
+# it also carried the route's former id `qwen3.8-27b` as a deprecated alias
+# (§51); that was removed on 2026-12-22 together with its entry on every key.
+# All 12 scoped API keys now list `spark-code-vision` alone, so the catalog, the
+# allowlists, and the loaded engine agree.
 #
 # Re-adding a route means all three: an entry here, the model loadable in
 # config/llama-swap.yaml, AND the name added to the keys that should reach it.
 #
-# PRICING: $0.10/1M in, $0.40/1M out — cost-recovery, not a market rate.
+# PRICING: $0.10/1M in (cached prompt tokens too — no cache discount), $0.40/1M
+# out — cost-recovery, not a market rate.
 # Re-check on every resident change: a price left behind on a route now backed
 # by a different model bills the wrong rate silently (§38). Verify with the
 # standing check — rows where `spend = 0 AND prompt_tokens > 0`.
@@ -161,13 +185,9 @@ model_list:
       api_key: not-needed
       input_cost_per_token: 0.0000001
       output_cost_per_token: 0.0000004
-  - model_name: qwen3.8-27b          # DEPRECATED alias (renamed 2026-09-07, §51);
-    litellm_params:                  # same backend + same price so old clients
-      model: openai/spark-code-vision # keep working and keep being billed.
-      api_base: http://192.168.1.12:8079/v1   # Remove after 2026-09-21.
-      api_key: not-needed
-      input_cost_per_token: 0.0000001
-      output_cost_per_token: 0.0000004
+      cache_read_input_token_cost: 0.0000001   # NO cache discount (operator, 2026-12-22): the
+                                               # DeepSeek engine reports cached_tokens and LiteLLM
+                                               # bills them at this rate; unset = free (§55)
 
 litellm_settings:
   request_timeout: 1200   # cold-start + copy-back pull headroom; do not lower below 900
@@ -191,11 +211,23 @@ litellm_settings:
 
 not_serving:
 
-  # ── STOPPED 2026-12-21: the vLLM lane this engine replaced — the ROLLBACK ──
+  # ── DELETED 2026-12-21: the spark.cu lane DeepSeek replaced ──────────────
+  - name: Mistral 5 Nano on spark.cu v6-lossless (§54)
+    status: DELETED 2026-12-21 evening — weights
+            (~/models/NemoChonk-Nano-95B-A7B-Preview, 59 G) removed at the
+            operator's request ("this model was shit in comparison"). The
+            engine build ~/spark.cu-v6, patches/sparkcu-v6-37a7432-local.patch,
+            bin/hold-sparkcu-nano.sh and bin/sparkcu-nano-supervisor.sh
+            remain; reviving = re-download the stock checkpoint.
+    was: on the spark-code-vision route 2026-12-21 morning → ~21:53 (§54)
+    measured: 90 tok/s code c=1, 131-137 aggregate at c=4, context 262144,
+              warm 100k image turns 1-4 s (image-aware prefix cache, our patch)
+
+  # ── DELETED 2026-12-21: the Mistral vLLM lane (§53) ─────────────────────
   - name: Mistral 5 Nano on Mistral's vLLM fork (sojufx recipe, §53)
-    status: STOPPED 2026-12-21 — container nemochonk kept (do not docker rm it —
-            a re-created container recompiles a kernel, ~8.5 min), image
-            nemochonk-spark:nvfp4 and the 62 G NVFP4 checkpoint on disk
+    status: DELETED 2026-12-21 evening — container nemochonk, image
+            nemochonk-spark:nvfp4 and the 62 G NVFP4 checkpoint removed at the
+            operator's request. Not a rollback any more.
     was: on the spark-code-vision route 2026-12-19 → 2026-12-21 (§53)
     method: sojufx/NemoChonk-Nano-95B-A7B-Preview-NVFP4, MEMORY=0.70, seqs 4,
             MTP 1, 127.0.0.1:8000; 8/8 graded, 73 tok/s code c=1, 156.5 agg

@@ -15,6 +15,7 @@ TOK=$(cat /home/max/.cache/huggingface/token)
 mkdir -p "$DEST"
 log(){ echo "[$(date +%H:%M:%S)] $*"; }
 export REPO DEST TOK
+export DL_RATE="${DL_RATE:-}"   # optional per-connection cap, e.g. DL_RATE=1300k
 LIST=$(mktemp)
 curl -s -H "Authorization: Bearer $TOK" "https://huggingface.co/api/models/$REPO?blobs=true" \
  | python3 -c "
@@ -35,7 +36,7 @@ one(){  # <name> <size>
     if [ "$have" -gt "$want" ]; then echo "[$(date +%H:%M:%S)] TRUNC $f have>$want, restarting"; rm -f "$out"; fi
     tries=$((tries+1)); [ $tries -gt 30 ] && { echo "[$(date +%H:%M:%S)] FAIL  $f after 30 tries"; return 1; }
     echo "[$(date +%H:%M:%S)] FETCH $f have=$((have/1048576))MB want=$((want/1048576))MB"
-    curl -L --fail --silent --show-error -C - --speed-time 60 --speed-limit 1024 \
+    curl -L --fail --silent --show-error -C - ${DL_RATE:+--limit-rate $DL_RATE} --speed-time 60 --speed-limit 1024 \
       -H "Authorization: Bearer $TOK" -o "$out" \
       "https://huggingface.co/$REPO/resolve/main/$f" || sleep 5
   done
