@@ -1556,3 +1556,109 @@ token prompt sent twice, the second with 3,168 cached tokens, both billed at
 exactly list price. Check after any engine change: compare `sum(spend)` with
 `sum(prompt_tokens)*in + sum(completion_tokens)*out` for the first hour.
 The under-billed rows of that window were not backfilled.
+
+
+## §56 The route serves Mistral 5 Nano again, on spark.cu v10-lossless — operator's trial, patched from one night of real traffic, DeepSeek stopped but kept (2026-12-24/25)
+
+**Decision (operator's call, a trial).** On 2026-12-24 23:16 `spark-code-vision`
+moved from DeepSeek-V4.1-Flash-1214 (§55) to **Mistral 5 Nano on
+andginja/spark.cu v10.0.2** (@`dd84c5d`, profile `v10-lossless`, stock
+`mistralai/NemoChonk-Nano-95B-A7B-Preview` checkpoint downloaded again, the
+upstream `eagle3_v10_crown` drafter). Operator: "put spark.cu v10-lossless on
+the route i will try it". Earlier the same day a Hy4.1-Flash trial was run and
+rejected (38 tok/s code against DeepSeek's 64-68; its weights are deleted).
+
+**Why it was worth trying.** Measured the same evening with DeepSeek stopped
+(harness in `~/Hy4.1-Flash-NVFP4-DGX-Spark/build/ab/`):
+
+| | spark.cu v10-lossless | DeepSeek-V4.1 (§55) |
+|---|---|---|
+| closed-loop agent tasks (2 runs x 6) | 12/12 | 12/12 |
+| mean turns / tool calls per task | 6.7 / 13.9 | 7.2 / 8.3 |
+| mean time per task | 14.9 s | 28.3 s |
+| replay of 30 real steps | 0 errors, 1 malformed tool call, median decode 79 tok/s | reference |
+| same first tool as DeepSeek | 17 of 30 | — |
+
+Caveats from that replay: in 7 of 30 steps Mistral stopped and answered or
+asked the user where DeepSeek called a tool, and it wrote 2.4x the thinking
+text per step. Nobody graded which behaviour was right.
+
+**What runs.** `bin/hold-sparkcu-nano.sh` (the llama-swap cmd) starts
+`bin/sparkcu-nano-supervisor.sh`, which keeps one engine alive on
+127.0.0.1:8001 (no auth), served name `nemochonk`, max-seq 262,144,
+**8 slots**, KV pool 1,572,864 tokens (8.7 GiB), vision on, kills the engine
+at under 6 GiB MemAvailable and refuses to start beside any docker container.
+Load takes 30-40 s. GPU 75.4 GiB at load, 79.6 GiB ready, 90 GiB after a
+night; MemAvailable 38 GiB at start, 27 GiB the lowest seen.
+
+**What one night of real traffic showed (898 requests, 12-24 18:00 → 12-25 10:00).**
+Every item was invisible to the A/B above and was found by reading
+`logs/proxy/`:
+
+| Finding | Size | State |
+|---|---|---|
+| WebP images answered with an empty 200 (`stb_image failed`), client retry storms | 364 of 491 requests between 23:54 and 01:15 | patched 01:15 (libwebp fallback, as on v6) |
+| More than 8,192 image tokens answered with an empty 200 | 38 requests after the WebP patch; one 4-image session retried 34 times and never got through | patched 12-25 ~11:10 (cap 65,536) |
+| Prefix cache never above 65,437 tokens (`kSnapshotTokenBudget = 65536`, and pool/8) | 171 of 330 answered requests were longer; median time to first token 10 s at 65-100k, 28 s above 100k; one 178k session waited 34 min in total | patched 12-25 ~11:10 (ceiling = max-seq, pool/4) |
+| Up to 8 requests in flight against 4 slots | 38 arrivals found 4 or more already running | 8 slots since 12-25 ~11:10 |
+| Six 502s in 8 s at 00:15 | once | not investigated |
+
+All three source patches are in `patches/sparkcu-v10-dd84c5d-local.patch`
+(apply to a clean checkout of `dd84c5d`, `make -j`). Binaries kept beside the
+live one in `~/spark.cu-v10/build/`: `spark-cu.upstream-20261224` (unpatched),
+`spark-cu.webp-20261225` (WebP only).
+
+**Verified after the patches by replaying real requests on :8001.** The
+4-image 114k request that had failed now answers (37 s cold, 0.08 s to first
+token when repeated). Consecutive turns of the 178k session: 176,428 of
+177,312 tokens cached, 0.7-0.9 s to first token (was 59 s). Eight different
+real 20-55k conversations at once, warm: 0 errors, 3,609 tokens in 19.3 s
+(187 tok/s in total, about 30 per stream); four at once: 129 tok/s in total.
+Eight **cold** prompts at once waited up to 51 s for the first token.
+
+**Other numbers from the night.** Decode, measured from the proxy log: median
+81 tok/s alone, 54 with one other request running, 42 with two. 79% of output
+characters were thinking. 10 requests carried tool-call arguments that were
+not valid JSON. 5 answers ended at the length limit.
+
+**Client-visible changes against §55.** Responses carry `"model":
+"nemochonk"`; thinking is in both `reasoning` and `reasoning_content`;
+context limit 262,144 (was 524,288); 8 in flight (was 2); `/v1/responses`
+returns 404 on this engine (`/v1/chat/completions` and `/v1/messages`
+answer); every `reasoning_effort` value from `none` to `max` is accepted;
+`chat_template_kwargs: {"enable_thinking": false}` switches thinking off;
+conversations with images are cached. Cached prompt tokens are reported and
+billed at the full input rate as before.
+
+**The proxy's image rewrite is still on and now costs more than it saves.**
+`bin/log-proxy.py` (changed 12-24 for the DeepSeek lane, committed with this
+entry) replaces an image with a text note after 3 assistant replies, because
+DeepSeek's cache stopped at the first image. spark.cu caches images, so the
+rewrite only changes the prompt at the first image and forces one cold
+re-read per session (6 such turns in the 9 hours after 01:16). It stays on
+only because turning it off needs `LOGPROXY_IMAGE_KEEP_TURNS=0` in the
+systemd unit (sudo). The same change added `cached_tokens`,
+`reasoning_tokens`, `session_id`, `turn`, `images_total`/`images_omitted` and
+`in_flight_at_arrival` to each request's `meta.json` — the fields this entry
+was written from.
+
+**Open.**
+- Memory growth is not explained: the engine went from 79.6 to 90 GiB in a
+  night with a 5.8 GiB pool. 27 GiB free is far from the kill line, but
+  nobody has watched it for a full day with the larger pool.
+- Six full-length (262k) sequences fit in the pool; eight at once would evict
+  snapshots and can fail with `Paged KV pool exhausted`.
+- A prefill error is still an empty 200 with the reason only inside the SSE
+  stream; check `.resp.txt` for `"error"`.
+- No graded suite and no GSM8K run on v10; no soak.
+- The comment block above the route in `config/llama-swap.yaml` still
+  describes DeepSeek (the file is live-watched; it was not touched for a
+  comment).
+
+**Going back to DeepSeek (§55).** Nothing of it was deleted except the
+container, which its `./stop.sh` removes: weights, the packed Engram tables,
+the image and the recipe directory are on disk. Stop the supervisor and the
+engine (`pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f
+'spark.cu-v10/build/spark-cu'`), wait for memory to come back, then
+`cp config/llama-swap.yaml.bak.20261224-pre-sparkcu-v10 config/llama-swap.yaml`
+— `bin/hold-dsv41.sh` then starts the container (1-8 min).

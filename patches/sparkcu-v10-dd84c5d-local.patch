@@ -1,0 +1,119 @@
+diff --git a/Makefile b/Makefile
+index b8ed229..f7f10df 100644
+--- a/Makefile
++++ b/Makefile
+@@ -108,7 +108,7 @@ $(BUILD_DIR)/bench_mxfp4_fp8_exact: $(TEST_DIR)/bench_mxfp4_fp8.cu $(KERNEL_HDRS
+ 	$(NVCC) $(NVCC_EXACT) $< -o $@
+ 
+ $(BUILD_DIR)/spark-cu: $(SRC_DIR)/main.cpp $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(CORE_SRCS) $(HOST_SRCS) $(SRC_DIR)/model.hpp $(SRC_DIR)/tekken.hpp $(SRC_DIR)/http_server.hpp $(CORE_HDRS) $(KERNEL_HDRS) | $(BUILD_DIR)
+-	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(SRC_DIR)/main.cpp $(CORE_SRCS) $(HOST_SRCS) -lcublas -lcublasLt -o $@
++	$(NVCC) $(NVCCFLAGS) $(SRC_DIR)/model.cu $(SRC_DIR)/vision.cu $(SRC_DIR)/main.cpp $(CORE_SRCS) $(HOST_SRCS) -lcublas -lcublasLt -l:libwebp.so.7 -o $@
+ 
+ $(BUILD_DIR)/bench_prefill_v2: $(TEST_DIR)/bench_prefill_v2.cu $(KERNEL_HDRS) | $(BUILD_DIR)
+ 	$(NVCC) $(NVCCFLAGS) $< -lcublas -lcublasLt -o $@
+diff --git a/src/image_decode.hpp b/src/image_decode.hpp
+index ddbf78d..b09d4e5 100644
+--- a/src/image_decode.hpp
++++ b/src/image_decode.hpp
+@@ -8032,6 +8032,12 @@ inline bool parse_data_uri(std::string_view uri, std::vector<uint8_t>& raw_bytes
+ // -----------------------------------------------------------------------------
+ // Decode PNG / JPEG / BMP / GIF bytes to RGB (alpha composited over white)
+ // -----------------------------------------------------------------------------
++// LOCAL PATCH 2026-12-25 (llm-stack, ported from the v6 patch): libwebp simple-decode API
++// (no dev headers on this box). Linked as -l:libwebp.so.7 in the Makefile.
++extern "C" {
++uint8_t* WebPDecodeRGBA(const uint8_t* data, size_t data_size, int* width, int* height);
++void WebPFree(void* ptr);
++}
+ inline bool decode_image_rgb(const uint8_t* raw_bytes, size_t nbytes,
+                              DecodedImage& out, std::string* err = nullptr) {
+     if (!raw_bytes || nbytes == 0) {
+@@ -8048,13 +8054,21 @@ inline bool decode_image_rgb(const uint8_t* raw_bytes, size_t nbytes,
+         reinterpret_cast<const stbi_uc*>(raw_bytes),
+         static_cast<int>(nbytes),
+         &w, &h, &comp, 4);
++    // LOCAL PATCH 2026-12-25 (llm-stack): stb_image has no WebP decoder and real clients send
++    // data:image/webp. Fall back to the system libwebp.
++    bool from_webp = false;
++    if (!rgba && nbytes >= 12 && std::memcmp(raw_bytes, "RIFF", 4) == 0 && std::memcmp(raw_bytes + 8, "WEBP", 4) == 0) {
++        rgba = WebPDecodeRGBA(raw_bytes, nbytes, &w, &h);
++        from_webp = rgba != nullptr;
++    }
++    auto free_rgba = [&]() { if (from_webp) WebPFree(rgba); else stbi_image_free(rgba); };
+     if (!rgba) {
+         const char* reason = stbi_failure_reason();
+         if (err) *err = std::string("decode_image_rgb: stb_image failed: ") + (reason ? reason : "unknown error");
+         return false;
+     }
+     if (w <= 0 || h <= 0) {
+-        stbi_image_free(rgba);
++        free_rgba();
+         if (err) *err = "decode_image_rgb: invalid image dimensions";
+         return false;
+     }
+@@ -8087,7 +8101,7 @@ inline bool decode_image_rgb(const uint8_t* raw_bytes, size_t nbytes,
+         }
+     }
+ 
+-    stbi_image_free(rgba);
++    free_rgba();
+     return true;
+ }
+ 
+diff --git a/src/model.cu b/src/model.cu
+index 0da52b5..b04f8cd 100644
+--- a/src/model.cu
++++ b/src/model.cu
+@@ -4646,7 +4646,7 @@ void NemoChonkEngine::ensure_scratch(int T) {
+     alloc_t(d_batch_target_toks_, kMaxBatchSlots);
+     alloc_t(d_batch_bias_tok_, kMaxBatchSlots);
+     alloc_t(d_batch_bias_val_, kMaxBatchSlots);
+-    alloc_t(d_img_positions_, 8192);
++    alloc_t(d_img_positions_, 65536);  // local: was 8192
+     alloc_t(d_batch_sync_h_in_, static_cast<size_t>(kMaxBatchSlots) * D);
+     alloc_t(d_moe_pf_offsets_, 513);
+     alloc_t(d_moe_pf_toks_, B * 10);
+@@ -5468,9 +5468,11 @@ bool NemoChonkEngine::save_prefix_snapshot_into(
+ 
+     // A single long prompt must never pin most of the pool: cap snapshots at 64K tokens and at
+     // 1/8 of the pool. Long prompts are re-prefilled instead of starving every other conversation.
+-    static constexpr int kSnapshotTokenBudget = 65536;
++    // local: was 65536 tokens and pool/8 -- real sessions run to 180K and re-prefilled everything
++    // past 65K on every turn. Snapshot up to max_seq, capped at 1/4 of the pool.
++    const int kSnapshotTokenBudget = opts_.max_seq_len;
+     if (static_cast<int>(tokens.size()) > kSnapshotTokenBudget) return false;
+-    if (total_kv_pages_ > 0 && need_pages > total_kv_pages_ / 8) return false;
++    if (total_kv_pages_ > 0 && need_pages > total_kv_pages_ / 4) return false;
+ 
+     ensure_prefix_slot_allocated(pslot);
+     auto& ps = prefix_snap_[pslot];
+@@ -9629,7 +9631,7 @@ void NemoChonkEngine::prefill_slot(
+ 
+     const bool has_vision = (img_embeds_opt != nullptr && img_positions_opt != nullptr && n_img_tokens > 0);
+     if (has_vision) {
+-        if (n_img_tokens > 8192) throw std::runtime_error("Too many vision [IMG] tokens (>8192)");
++        if (n_img_tokens > 65536) throw std::runtime_error("Too many vision [IMG] tokens (>65536)");  // local: was 8192
+         CHONK_CUDA_CHECK(cudaMemcpyAsync(
+             d_img_positions_, img_positions_opt,
+             static_cast<size_t>(n_img_tokens) * sizeof(int32_t), cudaMemcpyHostToDevice, stream_));
+@@ -9641,9 +9643,9 @@ void NemoChonkEngine::prefill_slot(
+     std::vector<int> snap_cuts;
+     size_t snap_cut_i = 0;
+     if (auto_snap) {
+-        int snapshot_budget = 65536;
++        int snapshot_budget = opts_.max_seq_len;  // local: was 65536 and pool/8
+         if (total_kv_pages_ > 0) {
+-            snapshot_budget = std::min(snapshot_budget, (total_kv_pages_ / 8) * kKvPageSize);
++            snapshot_budget = std::min(snapshot_budget, (total_kv_pages_ / 4) * kKvPageSize);
+         }
+         snap_cuts = plan_snapshot_cuts(0, T, 0, eff_chunk);
+         snap_cuts.erase(
+@@ -9671,7 +9673,7 @@ void NemoChonkEngine::prefill_slot(
+         snap_cuts.size() == 1u && snap_cuts[0] >= 64 && (snap_cuts[0] & 63) == 0 && snap_cuts[0] < T) {
+         const int cand_tok = snap_cuts[0];
+         const int need_pages = (cand_tok + kKvPageSize - 1) / kKvPageSize;
+-        if (total_kv_pages_ <= 0 || need_pages <= total_kv_pages_ / 8) {
++        if (total_kv_pages_ <= 0 || need_pages <= total_kv_pages_ / 4) {
+             std::vector<int32_t> probe_toks(tokens, tokens + cand_tok);
+             int pslot = pick_prefix_slot_for_insert(probe_toks);
+             if (pslot >= 0) {

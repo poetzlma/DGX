@@ -31,33 +31,42 @@ header in the same edit.
 
 ## Hard rules
 
-- **Know which engine is resident before applying the rules below (2026-12-21
-  evening, §55).** Today it is **DeepSeek-V4.1-Flash-1214** on the Mia-AiLab
-  one-Spark recipe — docker container `dsv41-1017-exl3-tf` (TensorFold,
-  127.0.0.1:8888, 2 slots, context 524288, drafts + vision on), recipe dir
-  `~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark`, settings in its
-  `scripts/local.sh`. It loads **107.6 GiB and leaves about 5 GiB
-  MemAvailable** — the thinnest margin this box has run: nothing else
-  memory-hungry may run beside it (no builds, no second container, no big
-  page-cache-independent jobs). `bin/hold-dsv41.sh` (the llama-swap cmd)
-  starts it when it is not running, so **any write to
+- **Know which engine is resident before applying the rules below (since
+  2026-12-24 23:16, §56, a trial).** Today it is **Mistral 5 Nano on spark.cu
+  v10-lossless** — a plain process (`~/spark.cu-v10/build/spark-cu`,
+  127.0.0.1:8001, 8 slots, max-seq 262144, vision on), kept alive by
+  `bin/sparkcu-nano-supervisor.sh`, which `bin/hold-sparkcu-nano.sh` (the
+  llama-swap cmd) starts when it is not running — so **any write to
   `config/llama-swap.yaml` or a llama-swap restart re-launches a stopped
-  engine**. The server has **no auth**: it must stay on 127.0.0.1. Stop:
-  `./stop.sh` in the recipe dir; restart: `./start.sh restart` (changing
-  drafts, slots or context rebuilds kernel assets first, ~8 min with the
-  route down). The recipe's `memguard` kills the container at 1.5 GiB
-  MemAvailable. There is **no rollback lane**: the Mistral lanes (§53, §54)
-  and their weights were deleted on 2026-12-21 at the operator's request;
-  `~/spark.cu-v6` is an engine build without weights. The Flash-Next
-  numbers further down describe **deleted** Qwen lanes; the memory and
-  no-second-engine rules apply unchanged.
+  lane**. About 80 GiB at load, 90 GiB after a night, lowest MemAvailable
+  seen 27 GiB: a source build beside it is fine (done twice), a second
+  engine or container is not, and the supervisor refuses to start while any
+  docker container runs. The server has **no auth**: it must stay on
+  127.0.0.1. The binary carries local patches
+  (`patches/sparkcu-v10-dd84c5d-local.patch`); build a new one in its own
+  directory (`make BUILD_DIR=build-x spark-cu`) and copy it over
+  `build/spark-cu` only with the engine stopped. Settings are environment
+  variables in the supervisor: **a running supervisor keeps its old
+  values**, so changing slots or pool means restarting the supervisor, not
+  only the engine. Stop: `pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f
+  'spark.cu-v10/build/spark-cu'`. Restart the engine only: `pkill -TERM -f
+  'spark.cu-v10/build/spark-cu'` (back in about 45 s). **Rollback is the
+  DeepSeek-V4.1 lane (§55)**: stopped, weights, Engram tables, image and
+  recipe dir on disk — steps in §56. DeepSeek leaves only ~5 GiB free when
+  loaded, so the two can never run together. The Flash-Next numbers further
+  down describe **deleted** Qwen lanes; the memory and no-second-engine
+  rules apply unchanged.
 
 - **Judge an engine by replaying real requests, not only by the graded
   suite (§54).** `logs/proxy/<date>/spark-code-vision/*.req.json` holds real
   request bodies. On 12-21 the suite passed 8/8 while replay showed empty
   answers for WebP images and no prefix cache for the 64% of requests that
   carry an image. The same replay on the DeepSeek lane (§55) found that it
-  has no prefix cache for image conversations either — still open.
+  has no prefix cache for image conversations either. On 12-25 one night of
+  logs on spark.cu v10 (§56) showed three more limits no test had hit: WebP,
+  a cap of 8,192 image tokens, a cache ceiling at 65k tokens. A failed
+  prefill is a **200 with an empty answer**; grep `.resp.txt` for `"error"`
+  and read `cached_tokens` against `prompt_tokens` in `meta.json`.
 
 - **Do not bench or fan out against the live route casually (trial window v2,
   §48).** Since 2026-09-02 the Flash-Next engine on `qwen3.8-27b` is vLLM with

@@ -24,9 +24,9 @@ models:
     # DeepSeek-V4.1-Flash-1214: 2 slots, context + KV pool 524288, DSpark drafts,
     # vision + tools on. The hold script is idempotent: container running ->
     # park; not running -> the recipe's ./start.sh (1-8 min load).
-    cmd: /home/max/llm-stack/bin/hold-dsv41.sh
-    useModelName: DeepSeek-V4.1-Flash-1214
-    proxy: http://127.0.0.1:8888
+    cmd: /home/max/llm-stack/bin/hold-sparkcu-nano.sh
+    useModelName: nemochonk
+    proxy: http://127.0.0.1:8001
     checkEndpoint: /v1/models
     ttl: 0
 groups:

@@ -73,34 +73,39 @@ sudo systemctl start|stop|restart|status llama-swap
 tail -f ~/llm-stack/logs/llama-swap.log
 tail -f ~/llm-stack/logs/llama-swap.err
 
-# Resident slot (route spark-code-vision) — since 2026-12-21 evening (§55): the
-# engine is the docker container dsv41-1017-exl3-tf (DeepSeek-V4.1-Flash-1214 on
-# TensorFold, 127.0.0.1:8888, no auth), recipe dir
-# ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark, settings in its scripts/local.sh.
-# llama-swap only proxies to it; bin/hold-dsv41.sh (the llama-swap cmd) starts it
-# when it is not running. It leaves ~5 GiB MemAvailable: run nothing heavy beside it.
-docker logs -f dsv41-1017-exl3-tf                   # engine log
-docker logs --since 10m dsv41-1017-exl3-tf 2>&1 | grep '\[tensorfold\] done'   # per request: prompt, cached, tokens, ttft, tok/s, queued
-docker logs dsv41-1017-exl3-tf 2>&1 | grep 'sessions:' | tail   # prefix-cache resumes (none for image conversations)
-curl -s http://127.0.0.1:8888/v1/models             # id DeepSeek-V4.1-Flash-1214
-grep -E 'MemAvailable' /proc/meminfo                # idle 4.8-5.9 GiB; lowest seen under load 4.5; memguard kills at 1.5
-pgrep -af memguard                                  # the recipe's watchdog must be running
-journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 1-2 lines per boot are normal; more under load = stop and look
-tail ~/llm-stack/logs/dsv41/hold-launch.log         # what the hold script did at the last (re)start
-# Restart the engine (1-2 min with a warm page cache, ~8 min cold):
-(cd ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark && ./start.sh restart)
-# Changing DRAFTS, PARALLEL, CONTEXT or VISION in scripts/local.sh rebuilds kernel
-# assets before the load: ~8 min extra with the route down.
-# Stop it (it stays down until llama-swap re-runs the hold script: a write to
-# config/llama-swap.yaml, a llama-swap restart, or a reboot):
-(cd ~/DeepSeek-V4.1-Flash-1214-One-DGX-Spark && ./stop.sh)
-# After a reboot: llama-swap preloads the route -> bin/hold-dsv41.sh -> ./start.sh.
-# NOT yet exercised by a real reboot; if the route is down, read hold-launch.log.
-# More memory margin, in order (the last three need sudo and are not applied):
-#   DRAFTS=0 (+~3 GiB, halves decode speed) | headless boot (multi-user.target) |
-#   vm.watermark_boost_factor=0 | spark-attic daemon (+~2 GiB, needs headless; not reviewed)
-# Replay real requests against the lane (the check that found its gaps, §55):
-#   logs/proxy/<date>/spark-code-vision/*.req.json -> POST to 127.0.0.1:8080
+# Resident slot (route spark-code-vision) — since 2026-12-24 23:16 (§56, a trial):
+# Mistral 5 Nano on spark.cu v10-lossless, a plain process on 127.0.0.1:8001 (no
+# auth), 8 slots, kept alive by bin/sparkcu-nano-supervisor.sh. llama-swap only
+# proxies to it; bin/hold-sparkcu-nano.sh (the llama-swap cmd) starts the
+# supervisor when it is not running.
+tail -f ~/llm-stack/logs/sparkcu-nano.log           # supervisor + engine log
+grep 'supervisor' ~/llm-stack/logs/sparkcu-nano.log | tail   # starts, exits, memory kills
+curl -s http://127.0.0.1:8001/health                # {"status":"ok","ready":true,"model":"nemochonk"}
+grep -E 'MemAvailable' /proc/meminfo                # 38 GiB after load, 27 lowest seen; supervisor kills at 6
+nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader   # 79.6 GiB ready, 90 GiB after a night
+journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 so far on this lane
+# Restart the engine only (route down ~45 s; the supervisor starts it again):
+pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+# Change slots / KV pool / max-seq: edit the export line in
+# bin/sparkcu-nano-supervisor.sh, then restart BOTH (a running supervisor keeps
+# its old environment):
+pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+# ...wait for the engine to exit, then:
+setsid nohup ~/llm-stack/bin/sparkcu-nano-supervisor.sh >/dev/null 2>&1 < /dev/null &
+# New engine binary: build in its own directory, swap with the engine stopped.
+(cd ~/spark.cu-v10 && make -j6 BUILD_DIR=build-x spark-cu)     # ~6 min, fine beside the live engine
+# Kept binaries in ~/spark.cu-v10/build/: spark-cu.upstream-20261224 (unpatched),
+# spark-cu.webp-20261225 (WebP patch only). Source patch: patches/sparkcu-v10-dd84c5d-local.patch
+# What the traffic looks like (fields added to meta.json on 12-24):
+#   cached_tokens vs prompt_tokens, ttft_s, session_id, turn, images_total,
+#   images_omitted, in_flight_at_arrival. A failed prefill is a 200 with an
+#   empty answer: grep -l '"error"' logs/proxy/<date>/spark-code-vision/*.resp.txt
+# Replay real requests against the lane (the check that found its gaps, §54-§56):
+#   logs/proxy/<date>/spark-code-vision/*.req.json -> POST to 127.0.0.1:8001
+#   with "model": "nemochonk"
+# The proxy still replaces images older than 3 replies with a text note (built for
+# DeepSeek). This engine does not need it; off = LOGPROXY_IMAGE_KEEP_TURNS=0 in
+# the log-proxy systemd unit (sudo).
 
 # Dormant (copy-back) engines — a container exists only while that model is loaded.
 # Names follow each launcher's --name (vllm-qwen-27b-int4-dflash, vllm-qwen-27b-fp8,
@@ -122,15 +127,16 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 ### Roll the coding default back
 
 ```sh
-# CURRENT STATE (2026-12-21 evening, §55): the route serves DeepSeek-V4.1-Flash-1214
-# (container dsv41-1017-exl3-tf, 127.0.0.1:8888). THERE IS NO ROLLBACK LANE: the
-# Mistral weights, the nemochonk container and image (§53, §54) were deleted on
-# 2026-12-21 at the operator's request, the Qwen lanes on 2026-12-20. Going back
-# to any earlier model is a re-download first:
-#   - Mistral 5 Nano on spark.cu: fetch mistralai/NemoChonk-Nano-95B-A7B-Preview
-#     (59 G) to ~/models/, ./stop.sh the DeepSeek container, wait for memory, then
-#     cp config/llama-swap.yaml.bak.20261221-pre-dsv41 config/llama-swap.yaml
-#     (the build ~/spark.cu-v6, its patch and both scripts are still here).
+# CURRENT STATE (since 2026-12-24 23:16, §56): the route serves Mistral 5 Nano on
+# spark.cu v10-lossless (127.0.0.1:8001). THE ROLLBACK IS DeepSeek-V4.1-Flash-1214
+# (§55): stopped on 12-24, nothing deleted but the container (its ./stop.sh
+# removes it) — weights, Engram tables, image and recipe dir are on disk.
+pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+# wait until MemAvailable is back above 110 GiB (DeepSeek needs 107.6), then:
+cp config/llama-swap.yaml.bak.20261224-pre-sparkcu-v10 config/llama-swap.yaml
+# llama-swap reloads, bin/hold-dsv41.sh runs the recipe's ./start.sh (1-8 min).
+# Then put §55's numbers back in deployed.yaml and the client guide (context
+# 524288, 2 slots, reasoning_content only).
 # The Qwen lanes named below were all DELETED on 2026-12-20; the text is history.
 # Behind it sit the layers described below, written 2026-09-07 — read "the
 # route serves" there as "the NVIDIA lane (§50) served":
@@ -237,16 +243,17 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 │   └── llama-swap.full.bak         # full roster (resident + experiments groups) — restore to unlock
 ├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-21)
 ├── patches/
+│   ├── sparkcu-v10-dd84c5d-local.patch # RESIDENT (§56) — WebP decode, image-token cap 65,536, prefix snapshots up to max-seq
 │   ├── sparkcu-v6-37a7432-local.patch # history (§54, weights deleted) — WebP, image-token cap, image-aware prefix cache, usage, logging
 │   ├── qwen38-flash-next-one-spark/   # PROD — our 5 GB10 fixes to the gitcommit90 recipe + the ngram_gather shim
 │   ├── qwen38-flash-dgx/              # rollback lane — MADV_RANDOM patch for the blazux recipe (§48)
 │   └── dflash2/                        # history — DFlash2 drafter patches for the deleted 27B lane (§45)
 ├── bin/
 │   ├── launch-qwen38-flash-nvidia.sh   # RESIDENT — start the prod container (:8000, KV 16 GiB, arms the watchdog)
-│   ├── hold-dsv41.sh                   # RESIDENT (§55) — llama-swap cmd: start the DeepSeek container if it is not running, then sleep
+│   ├── hold-dsv41.sh                   # ROLLBACK (§55) — llama-swap cmd: start the DeepSeek container if it is not running, then sleep
 │   ├── dl-dsv41-1214.sh                # download for the §55 lane (never run two at once)
-│   ├── hold-sparkcu-nano.sh            # history (§54, weights deleted) — llama-swap cmd: ensure the spark.cu supervisor, then sleep
-│   ├── sparkcu-nano-supervisor.sh      # history (§54) — keeps the spark.cu engine alive on :8001, host-memory watchdog
+│   ├── hold-sparkcu-nano.sh            # RESIDENT (§56) — llama-swap cmd: ensure the spark.cu supervisor, then sleep
+│   ├── sparkcu-nano-supervisor.sh      # RESIDENT (§56) — keeps the spark.cu v10 engine alive on :8001 (8 slots), host-memory watchdog
 │   ├── hold-nemochonk-nano.sh          # history (§53, container + weights deleted) — llama-swap cmd: ensure the nemochonk container + watchdog, then sleep
 │   ├── hold-qwen38-flash-nvidia.sh     # llama-swap cmd for the route: ensure engine + watchdog, then sleep
 │   ├── ab-flash-quality.py             # same-harness A/B: graded coding tasks, tool call, 64k needles, c=1/c=4

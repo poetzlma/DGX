@@ -14,6 +14,7 @@ Each request is saved as two files in /tmp/log-proxy/:
 Repoint LiteLLM (or opencode directly) from :8080 → :8079 to start logging.
 """
 import asyncio
+import hashlib
 import json
 import os
 import time
@@ -23,10 +24,80 @@ from datetime import datetime, timezone
 import aiohttp
 from aiohttp import web
 
-UPSTREAM = "http://127.0.0.1:8080"
-LISTEN_HOST = "0.0.0.0"
-LISTEN_PORT = 8079
-LOG_DIR = "/home/max/llm-stack/logs/proxy"
+UPSTREAM = os.environ.get("LOGPROXY_UPSTREAM", "http://127.0.0.1:8080")
+LISTEN_HOST = os.environ.get("LOGPROXY_HOST", "0.0.0.0")
+LISTEN_PORT = int(os.environ.get("LOGPROXY_PORT", "8079"))
+LOG_DIR = os.environ.get("LOGPROXY_LOG_DIR", "/home/max/llm-stack/logs/proxy")
+
+# Old-image omission (2026-12-24). The DeepSeek-V4.1 TensorFold engine resumes
+# its prompt cache only up to the FIRST image in a prompt (recipe patch 0076).
+# Real agent sessions attach screenshots to an early user message and resend
+# them every turn, so 31% of requests re-read the whole conversation: median
+# 49 s to the first token against 1.7 s for text-only turns (12-22..12-24).
+# An image stays visible to the model for this many assistant replies; after
+# that it is forwarded as a fixed text note, so the prefix is stable and the
+# cache covers it. 0 turns the rewrite off. The request log keeps the original
+# body; meta.json records images_total / images_omitted.
+IMAGE_KEEP_TURNS = int(os.environ.get("LOGPROXY_IMAGE_KEEP_TURNS", "3"))
+IMAGE_NOTE = ("[image omitted by the gateway: it was shown to you earlier in this "
+              "conversation and is no longer attached. Rely on what you noted about "
+              "it; if you must look at it again, read the file again or ask the user "
+              "to resend it.]")
+
+
+IN_FLIGHT = 0  # chat requests currently being served (for in_flight_at_arrival)
+
+
+def _usage_details(meta, u):
+    """Copy cache and thinking token counts from a usage block into meta."""
+    if not isinstance(u, dict):
+        return
+    c = (u.get("prompt_tokens_details") or {}).get("cached_tokens")
+    r = (u.get("completion_tokens_details") or {}).get("reasoning_tokens")
+    if c is not None:
+        meta["cached_tokens"] = c
+    if r is not None:
+        meta["reasoning_tokens"] = r
+
+
+def session_info(body):
+    """(session_id, turn): a stable hash of the system prompt + first user message,
+    and the number of assistant replies already in the conversation."""
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list) or not msgs:
+        return None, None
+    first_user = next((m for m in msgs if isinstance(m, dict) and m.get("role") == "user"), {})
+    key = json.dumps(msgs[0], sort_keys=True)[:2000] + json.dumps(first_user, sort_keys=True)[:3000]
+    turn = sum(1 for m in msgs if isinstance(m, dict) and m.get("role") == "assistant")
+    return hashlib.md5(key.encode("utf-8", "replace")).hexdigest()[:10], turn
+
+
+def omit_old_images(body, keep_turns=None):
+    """Return (new_body_bytes_or_None, images_total, images_omitted) for a parsed chat body."""
+    keep = IMAGE_KEEP_TURNS if keep_turns is None else keep_turns
+    msgs = body.get("messages") if isinstance(body, dict) else None
+    if not isinstance(msgs, list):
+        return None, 0, 0
+    total = sum(
+        1 for m in msgs if isinstance(m, dict) and isinstance(m.get("content"), list)
+        for part in m["content"] if isinstance(part, dict) and part.get("type") == "image_url"
+    )
+    if keep <= 0 or total == 0:
+        return None, total, 0
+    replies = [i for i, m in enumerate(msgs) if isinstance(m, dict) and m.get("role") == "assistant"]
+    if len(replies) < keep:
+        return None, total, 0
+    cutoff = replies[-keep]  # images before this index were visible for >= keep replies
+    omitted = 0
+    for m in msgs[:cutoff]:
+        if isinstance(m, dict) and isinstance(m.get("content"), list):
+            for k, part in enumerate(m["content"]):
+                if isinstance(part, dict) and part.get("type") == "image_url":
+                    m["content"][k] = {"type": "text", "text": IMAGE_NOTE}
+                    omitted += 1
+    if not omitted:
+        return None, total, 0
+    return json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"), total, omitted
 
 os.makedirs(LOG_DIR, mode=0o700, exist_ok=True)
 # Logs hold request bodies + masked client keys; keep them owner-only even if
@@ -82,6 +153,28 @@ async def proxy(request: web.Request) -> web.StreamResponse:
     fwd_headers = {k: v for k, v in request.headers.items() if k.lower() not in hop}
     fwd_headers["X-Log-Proxy-ReqID"] = reqid
 
+    # Forward a copy without already-seen images (see IMAGE_KEEP_TURNS above).
+    # body_bytes stays the original for the log and the meta fields below.
+    fwd_body, images_total, images_omitted = body_bytes, 0, 0
+    session_id = turn = None
+    if is_chat and isinstance(peek, dict):
+        try:
+            session_id, turn = session_info(peek)  # before the rewrite mutates peek
+        except Exception:
+            pass
+        try:
+            new_body, images_total, images_omitted = omit_old_images(peek)
+            if new_body is not None:
+                fwd_body = new_body
+                for h in [k for k in fwd_headers if k.lower() == "content-length"]:
+                    del fwd_headers[h]
+        except Exception:  # never fail a request because of the rewrite
+            fwd_body, images_total, images_omitted = body_bytes, 0, 0
+
+    global IN_FLIGHT
+    in_flight_at_arrival = IN_FLIGHT
+    if is_chat:
+        IN_FLIGHT += 1
     t_start = time.perf_counter()
     upstream_url = UPSTREAM + request.path_qs
 
@@ -90,7 +183,7 @@ async def proxy(request: web.Request) -> web.StreamResponse:
     try:
         async with session.request(
             request.method, upstream_url,
-            headers=fwd_headers, data=body_bytes,
+            headers=fwd_headers, data=fwd_body,
         ) as upstream:
             # Build response
             resp_headers = {
@@ -225,6 +318,11 @@ async def proxy(request: web.Request) -> web.StreamResponse:
                 try:
                     rb = json.loads(body_bytes)
                     meta["request_model"] = rb.get("model")
+                    meta["images_total"] = images_total
+                    meta["images_omitted"] = images_omitted
+                    meta["session_id"] = session_id
+                    meta["turn"] = turn
+                    meta["in_flight_at_arrival"] = in_flight_at_arrival
                     msgs = rb.get("messages") or []
                     meta["n_messages"] = len(msgs)
                     tools_list = rb.get("tools") or []
@@ -275,6 +373,7 @@ async def proxy(request: web.Request) -> web.StreamResponse:
                         meta["prompt_tokens"] = (rj.get("usage") or {}).get(
                             "prompt_tokens"
                         )
+                        _usage_details(meta, rj.get("usage"))
                         if meta.get("post_think_chars") is not None and \
                            meta["post_think_chars"] < 5:
                             meta["SUSPECT_TRUNC"] = True
@@ -314,6 +413,7 @@ async def proxy(request: web.Request) -> web.StreamResponse:
                                 meta["response_id"] = rid
                             u = cj.get("usage")
                             if u:
+                                _usage_details(meta, u)
                                 meta["prompt_tokens"] = (
                                     u.get("prompt_tokens") or meta.get("prompt_tokens")
                                 )
@@ -369,6 +469,8 @@ async def proxy(request: web.Request) -> web.StreamResponse:
 
             return resp
     finally:
+        if is_chat:
+            IN_FLIGHT -= 1
         await session.close()
 
 
