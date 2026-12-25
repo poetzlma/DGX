@@ -115,8 +115,8 @@ live:
              again 2026-12-24) + the upstream drafter
              ~/models/sparkcu-drafters/eagle3_v10_crown.safetensors.
     runtime: andginja/spark.cu v10.1 @824d35f built at ~/spark.cu-v10.1
-             (since 2026-12-25 12:31; fallback: the v10.0.2 build in
-             ~/spark.cu-v10), with
+             (since 2026-12-25 12.31h; the v10.0.2 build in ~/spark.cu-v10
+             is the fallback), with
              patches/sparkcu-v10.1-824d35f-local.patch (WebP decode via
              system libwebp; image-token cap 8192 -> 65536; the snapshot-ceiling
              fix is upstream since v10.1). A plain

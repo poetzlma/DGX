@@ -1655,6 +1655,32 @@ was written from.
   describes DeepSeek (the file is live-watched; it was not touched for a
   comment).
 
+**Upgrade to upstream v10.1 the same day (12-25 12:31).** Upstream released
+v10.1 @`824d35f` that morning: a new long-context prefill path, the
+snapshot ceiling lifted with the same rule as the local patch
+(`min(max_seq, pool/4)`), a guard for an out-of-bounds access on slots 4 and
+above, and a fix for thinking text leaking into the answer when the thinking
+budget ends. Built in its own worktree `~/spark.cu-v10.1` with the two
+patches still needed (WebP, image-token cap:
+`patches/sparkcu-v10.1-824d35f-local.patch`); the supervisor's `DIR` selects
+the build, and the v10.0.2 build in `~/spark.cu-v10` is the fallback. The
+same replay as above, before → after:
+
+| Check | v10.0.2 | v10.1 |
+|---|---|---|
+| 118k text prompt, cold, time to first token | 36.3 s | 20.0 s (about 5,900 tok/s) |
+| 114k prompt with 4 images, cold | 37.4 s | 22.4 s |
+| 50k new tokens on a cached 126k | 31.4 s | 9.7 s |
+| cached turns at 125-177k | 0.7-0.9 s | 0.3-0.4 s |
+| 8 warm conversations at once | 187 tok/s total | 192 tok/s total |
+| 8 cold prompts at once, worst time to first token | 51 s | 38 s |
+| 4 warm conversations at once | 129 tok/s total | 129 tok/s total |
+
+0 errors; memory unchanged (90.3 GiB GPU after the tests, 27 GiB free). The
+proxy's image rewrite was switched off at ~11:50 (commit `f95b36d`), so the
+item above about it is closed. No real traffic had reached v10.1 when this
+was written.
+
 **Going back to DeepSeek (§55).** Nothing of it was deleted except the
 container, which its `./stop.sh` removes: weights, the packed Engram tables,
 the image and the recipe directory are on disk. Stop the supervisor and the
