@@ -38,7 +38,12 @@ LOG_DIR = os.environ.get("LOGPROXY_LOG_DIR", "/home/max/llm-stack/logs/proxy")
 # that it is forwarded as a fixed text note, so the prefix is stable and the
 # cache covers it. 0 turns the rewrite off. The request log keeps the original
 # body; meta.json records images_total / images_omitted.
-IMAGE_KEEP_TURNS = int(os.environ.get("LOGPROXY_IMAGE_KEEP_TURNS", "3"))
+# 2026-12-25: default OFF. The resident is spark.cu v10 (decisions §56), which
+# caches image conversations; there the rewrite only changes the prompt at the
+# first image and forces a cold re-read (6 such turns in 9 hours of traffic),
+# and it takes images away from the model. Going back to the DeepSeek lane:
+# set LOGPROXY_IMAGE_KEEP_TURNS=3 (or change this default) and restart.
+IMAGE_KEEP_TURNS = int(os.environ.get("LOGPROXY_IMAGE_KEEP_TURNS", "0"))
 IMAGE_NOTE = ("[image omitted by the gateway: it was shown to you earlier in this "
               "conversation and is no longer attached. Rely on what you noted about "
               "it; if you must look at it again, read the file again or ask the user "

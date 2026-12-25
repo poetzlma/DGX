@@ -103,9 +103,10 @@ setsid nohup ~/llm-stack/bin/sparkcu-nano-supervisor.sh >/dev/null 2>&1 < /dev/n
 # Replay real requests against the lane (the check that found its gaps, §54-§56):
 #   logs/proxy/<date>/spark-code-vision/*.req.json -> POST to 127.0.0.1:8001
 #   with "model": "nemochonk"
-# The proxy still replaces images older than 3 replies with a text note (built for
-# DeepSeek). This engine does not need it; off = LOGPROXY_IMAGE_KEEP_TURNS=0 in
-# the log-proxy systemd unit (sudo).
+# The proxy's image rewrite (images older than N replies become a text note, built
+# for DeepSeek) is OFF by default in bin/log-proxy.py since 12-25; this engine
+# caches images. For the DeepSeek lane set LOGPROXY_IMAGE_KEEP_TURNS=3. Code or
+# setting changes take effect at: sudo systemctl restart log-proxy
 
 # Dormant (copy-back) engines — a container exists only while that model is loaded.
 # Names follow each launcher's --name (vllm-qwen-27b-int4-dflash, vllm-qwen-27b-fp8,
@@ -135,6 +136,8 @@ pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10/build/spark-cu
 # wait until MemAvailable is back above 110 GiB (DeepSeek needs 107.6), then:
 cp config/llama-swap.yaml.bak.20261224-pre-sparkcu-v10 config/llama-swap.yaml
 # llama-swap reloads, bin/hold-dsv41.sh runs the recipe's ./start.sh (1-8 min).
+# DeepSeek has no cache past the first image: set LOGPROXY_IMAGE_KEEP_TURNS=3
+# (default in bin/log-proxy.py) and sudo systemctl restart log-proxy.
 # Then put §55's numbers back in deployed.yaml and the client guide (context
 # 524288, 2 slots, reasoning_content only).
 # The Qwen lanes named below were all DELETED on 2026-12-20; the text is history.
