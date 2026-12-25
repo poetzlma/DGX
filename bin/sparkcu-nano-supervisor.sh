@@ -1,4 +1,9 @@
 #!/bin/bash
+# 2026-12-25 12:31: runs spark.cu v10.1 @824d35f built at ~/spark.cu-v10.1 with
+# patches/sparkcu-v10.1-824d35f-local.patch (WebP decode, image-token cap 65536). Fallback:
+# the v10.0.2 build in ~/spark.cu-v10 (set DIR back, restart this supervisor). Stop:
+#   pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10.1/build/spark-cu'
+# History below.
 # 2026-12-24: now runs spark.cu v10.0.2 (unpatched upstream, built at ~/spark.cu-v10), profile
 # v10-lossless with the eagle3_v10_crown drafter, on route spark-code-vision as a TRIAL at the
 # operator's request (DeepSeek-V4.1 lane stopped, not deleted: restore = stop this lane, put
@@ -33,7 +38,7 @@
 # Rollback to the vLLM lane: stop as above, wait for memory to free, restore
 #   config/llama-swap.yaml.bak.20261221-pre-sparkcu (hold-nemochonk then starts the container).
 set -u
-DIR=/home/max/spark.cu-v10
+DIR=/home/max/spark.cu-v10.1   # 2026-12-25: upstream v10.1 @824d35f + WebP and image-cap patches; previous build: /home/max/spark.cu-v10
 LOG=/home/max/llm-stack/logs/sparkcu-nano.log
 exec 9>/home/max/llm-stack/logs/sparkcu-nano-v10.lock
 flock -n 9 || { echo "supervisor already running" >&2; exit 0; }

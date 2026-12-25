@@ -19,7 +19,8 @@
 # LIVE — the entire client contract
 # ═══════════════════════════════════════════════════════════════════════════
 # Since 2026-12-24 23:16 (decisions §56) the route `spark-code-vision` is
-# served by Mistral 5 Nano on andginja/spark.cu v10.0.2, profile v10-lossless,
+# served by Mistral 5 Nano on andginja/spark.cu v10.1 (v10.0.2 until 2026-12-25
+# 12:31), profile v10-lossless,
 # a plain process on 127.0.0.1:8001. A TRIAL at the operator's request. It
 # replaced DeepSeek-V4.1-Flash-1214 (§55), which is stopped and kept on disk
 # as the rollback (see not_serving).
@@ -47,13 +48,13 @@ live:
                                    # against it; 79% of output characters
                                    # were thinking in one night of traffic.
   request_timeout_s: 1200          # unchanged. Cold prompts measured here:
-                                   # 114k with 4 images 37 s, 118k text
-                                   # 36 s; eight cold 20-55k prompts at once
-                                   # up to 51 s. Do not lower below 900.
+                                   # 114k with 4 images 22 s, 118k text
+                                   # 20 s; eight cold 20-55k prompts at once
+                                   # up to 38 s. Do not lower below 900.
   max_concurrent_requests: 8       # engine slots since 2026-12-25 (was 4).
                                    # Extra requests QUEUE. Measured with
                                    # real conversations, warm: 8 at once
-                                   # 187 tok/s in total (~30 per stream),
+                                   # 192 tok/s in total (~30 per stream),
                                    # 4 at once 129 tok/s in total.
 
   # ── Capabilities ──────────────────────────────────────────────────────
@@ -75,8 +76,8 @@ live:
                                    # reasoning_effort "none". Every other
                                    # reasoning_effort value up to "max" is
                                    # accepted; effect not measured.
-  prefix_cache: true               # verified to 177k tokens after the
-                                   # local patch (upstream stopped
+  prefix_cache: true               # verified to 177k tokens (upstream
+                                   # v10.1; v10.0.2 stopped
                                    # snapshotting at 65,536). The KV pool
                                    # holds 1,572,864 tokens = six
                                    # full-length sequences; eight very long
@@ -113,10 +114,12 @@ live:
              (~/models/NemoChonk-Nano-95B-A7B-Preview, 58.9 GiB, downloaded
              again 2026-12-24) + the upstream drafter
              ~/models/sparkcu-drafters/eagle3_v10_crown.safetensors.
-    runtime: andginja/spark.cu v10.0.2 @dd84c5d built at ~/spark.cu-v10,
-             with patches/sparkcu-v10-dd84c5d-local.patch (WebP decode via
-             system libwebp; image-token cap 8192 -> 65536; prefix-snapshot
-             ceiling 65536 tokens and pool/8 -> max-seq and pool/4). A plain
+    runtime: andginja/spark.cu v10.1 @824d35f built at ~/spark.cu-v10.1
+             (since 2026-12-25 12:31; fallback: the v10.0.2 build in
+             ~/spark.cu-v10), with
+             patches/sparkcu-v10.1-824d35f-local.patch (WebP decode via
+             system libwebp; image-token cap 8192 -> 65536; the snapshot-ceiling
+             fix is upstream since v10.1). A plain
              host process, no container. llama-swap only proxies to it and
              rewrites the model name.
     launcher: bin/hold-sparkcu-nano.sh   # the llama-swap cmd, preloaded at
@@ -138,8 +141,8 @@ live:
           warnings so far.
     measured: {agent_tasks_passed: "12/12", agent_task_mean_s: 14.9,
                traffic_decode_tok_s_alone: 81, traffic_decode_tok_s_with_1: 54,
-               traffic_decode_tok_s_with_2: 42, warm_c8_total_tok_s: 187,
-               warm_c4_total_tok_s: 129, cold_118k_ttft_s: 36,
+               traffic_decode_tok_s_with_2: 42, warm_c8_total_tok_s: 192,
+               warm_c4_total_tok_s: 129, cold_118k_ttft_s: 20,
                warm_177k_ttft_s: 0.8, load_s: 40}
     rollback: DeepSeek-V4.1-Flash-1214 (§55), stopped 2026-12-24, on disk.
               Stop this lane, wait for memory, then

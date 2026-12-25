@@ -46,7 +46,7 @@ Rules that changed with the model:
   `max_completion_tokens` yourself (value carried over from the v6 engine,
   not re-checked on v10);
 - conversations **with images are cached** like text ones: the first turn of
-  a long conversation takes 10-40 s, later turns about a second, up to the
+  a long conversation takes 5-25 s (20 s at 118k tokens), later turns about a second, up to the
   full context length (verified at 177k tokens);
 - `/v1/chat/completions` and `/v1/messages` answer; **`/v1/responses` does
   not** (404).
@@ -81,7 +81,7 @@ configuration errors. Set these explicitly.
 | **Reasoning field** | read **both** `reasoning` and `reasoning_content` | This engine sends both. The field name has flipped at engine swaps before. A client reading only one field silently shows empty responses. |
 | **`max_tokens`** | ≥ 4000 for real work | Thinking is charged against the same budget. Too small a budget can be spent entirely on reasoning, returning empty content with `finish_reason: length` (seen here at 300 and once at 3,000). |
 | **`reasoning_effort`** | omit, or `none` / `low` / `medium` / `high` / `xhigh` / `max` | All are accepted. `none` switches thinking off; the effect of the others was not measured. |
-| **Concurrent requests** | **≤ 4 per client** | The engine accepts 8 in flight in total and **queues** the rest; eight fresh long prompts at once waited up to 51 s for the first token. Keep prompt prefixes stable across parallel calls. |
+| **Concurrent requests** | **≤ 4 per client** | The engine accepts 8 in flight in total and **queues** the rest; eight fresh long prompts at once waited up to 38 s for the first token. Keep prompt prefixes stable across parallel calls. |
 
 Sampling: when you send nothing the engine applies `temperature 0.7`,
 `top_p 0.95` (read on the v6 engine, not re-checked on v10). (Hosted-API generics

@@ -85,17 +85,20 @@ grep -E 'MemAvailable' /proc/meminfo                # 38 GiB after load, 27 lowe
 nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader   # 79.6 GiB ready, 90 GiB after a night
 journalctl -k --since -1h | grep -c NV_ERR_NO_MEMORY # 0 so far on this lane
 # Restart the engine only (route down ~45 s; the supervisor starts it again):
-pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+pkill -TERM -f 'spark.cu-v10.1/build/spark-cu'
 # Change slots / KV pool / max-seq: edit the export line in
 # bin/sparkcu-nano-supervisor.sh, then restart BOTH (a running supervisor keeps
 # its old environment):
-pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10.1/build/spark-cu'
 # ...wait for the engine to exit, then:
 setsid nohup ~/llm-stack/bin/sparkcu-nano-supervisor.sh >/dev/null 2>&1 < /dev/null &
 # New engine binary: build in its own directory, swap with the engine stopped.
-(cd ~/spark.cu-v10 && make -j6 BUILD_DIR=build-x spark-cu)     # ~6 min, fine beside the live engine
-# Kept binaries in ~/spark.cu-v10/build/: spark-cu.upstream-20261224 (unpatched),
-# spark-cu.webp-20261225 (WebP patch only). Source patch: patches/sparkcu-v10-dd84c5d-local.patch
+(cd ~/spark.cu-v10.1 && make -j6 BUILD_DIR=build-x spark-cu)     # ~6 min, fine beside the live engine
+# Live build: v10.1 @824d35f in ~/spark.cu-v10.1 + patches/sparkcu-v10.1-824d35f-local.patch.
+# Fallback: the v10.0.2 build in ~/spark.cu-v10 (three local patches,
+# patches/sparkcu-v10-dd84c5d-local.patch) — set DIR back in the supervisor and
+# restart the supervisor. A new upstream version: git worktree add ~/spark.cu-vX <tag>
+# from ~/spark.cu-v10, apply the patch, make, point DIR at it.
 # What the traffic looks like (fields added to meta.json on 12-24):
 #   cached_tokens vs prompt_tokens, ttft_s, session_id, turn, images_total,
 #   images_omitted, in_flight_at_arrival. A failed prefill is a 200 with an
@@ -132,7 +135,7 @@ cat etc/copyback-models.txt   # the managed paths (at most one exists locally at
 # spark.cu v10-lossless (127.0.0.1:8001). THE ROLLBACK IS DeepSeek-V4.1-Flash-1214
 # (§55): stopped on 12-24, nothing deleted but the container (its ./stop.sh
 # removes it) — weights, Engram tables, image and recipe dir are on disk.
-pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10/build/spark-cu'
+pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f 'spark.cu-v10.1/build/spark-cu'
 # wait until MemAvailable is back above 110 GiB (DeepSeek needs 107.6), then:
 cp config/llama-swap.yaml.bak.20261224-pre-sparkcu-v10 config/llama-swap.yaml
 # llama-swap reloads, bin/hold-dsv41.sh runs the recipe's ./start.sh (1-8 min).
@@ -246,7 +249,8 @@ The `openai/<key>` string in `litellm_params.model` must exactly match the key u
 │   └── llama-swap.full.bak         # full roster (resident + experiments groups) — restore to unlock
 ├── deployed.yaml                   # client contract + LiteLLM model_list + lane history (updated 2026-12-21)
 ├── patches/
-│   ├── sparkcu-v10-dd84c5d-local.patch # RESIDENT (§56) — WebP decode, image-token cap 65,536, prefix snapshots up to max-seq
+│   ├── sparkcu-v10.1-824d35f-local.patch # RESIDENT (§56) — WebP decode, image-token cap 65,536
+│   ├── sparkcu-v10-dd84c5d-local.patch # fallback build v10.0.2 — the same two plus prefix snapshots up to max-seq (upstream since v10.1)
 │   ├── sparkcu-v6-37a7432-local.patch # history (§54, weights deleted) — WebP, image-token cap, image-aware prefix cache, usage, logging
 │   ├── qwen38-flash-next-one-spark/   # PROD — our 5 GB10 fixes to the gitcommit90 recipe + the ngram_gather shim
 │   ├── qwen38-flash-dgx/              # rollback lane — MADV_RANDOM patch for the blazux recipe (§48)

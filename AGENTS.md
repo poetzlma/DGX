@@ -33,7 +33,7 @@ header in the same edit.
 
 - **Know which engine is resident before applying the rules below (since
   2026-12-24 23:16, §56, a trial).** Today it is **Mistral 5 Nano on spark.cu
-  v10-lossless** — a plain process (`~/spark.cu-v10/build/spark-cu`,
+  v10.1, profile v10-lossless** — a plain process (`~/spark.cu-v10.1/build/spark-cu`,
   127.0.0.1:8001, 8 slots, max-seq 262144, vision on), kept alive by
   `bin/sparkcu-nano-supervisor.sh`, which `bin/hold-sparkcu-nano.sh` (the
   llama-swap cmd) starts when it is not running — so **any write to
@@ -43,14 +43,15 @@ header in the same edit.
   engine or container is not, and the supervisor refuses to start while any
   docker container runs. The server has **no auth**: it must stay on
   127.0.0.1. The binary carries local patches
-  (`patches/sparkcu-v10-dd84c5d-local.patch`); build a new one in its own
+  (`patches/sparkcu-v10.1-824d35f-local.patch`; the v10.0.2 build in
+  `~/spark.cu-v10` is the fallback, selected by `DIR` in the supervisor); build a new one in its own
   directory (`make BUILD_DIR=build-x spark-cu`) and copy it over
   `build/spark-cu` only with the engine stopped. Settings are environment
   variables in the supervisor: **a running supervisor keeps its old
   values**, so changing slots or pool means restarting the supervisor, not
   only the engine. Stop: `pkill -f sparkcu-nano-supervisor.sh; pkill -TERM -f
-  'spark.cu-v10/build/spark-cu'`. Restart the engine only: `pkill -TERM -f
-  'spark.cu-v10/build/spark-cu'` (back in about 45 s). **Rollback is the
+  'spark.cu-v10.1/build/spark-cu'`. Restart the engine only: `pkill -TERM -f
+  'spark.cu-v10.1/build/spark-cu'` (back in about 45 s). **Rollback is the
   DeepSeek-V4.1 lane (§55)**: stopped, weights, Engram tables, image and
   recipe dir on disk — steps in §56. DeepSeek leaves only ~5 GiB free when
   loaded, so the two can never run together. The Flash-Next numbers further
